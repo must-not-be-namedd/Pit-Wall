@@ -1,7 +1,6 @@
-import 'dotenv/config';
+import './server/config/env';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import { apiRouter } from './server/routes/api';
@@ -106,10 +105,12 @@ async function startServer() {
   });
 }
 
-// Start listener only when executed directly (allows clean import in integration tests)
-const entryPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
-const currentPath = path.resolve(fileURLToPath(import.meta.url));
-if (entryPath === currentPath) {
+// Start listener whenever invoked outside automated test runners
+const isTestRunner =
+  process.env.PITWALL_DISABLE_AUTOSTART === '1' ||
+  process.argv.some((arg) => arg.endsWith('.test.ts') || arg.endsWith('.test.js'));
+
+if (!isTestRunner) {
   startServer().catch((err) => {
     console.error('Fatal server startup error:', err);
     process.exit(1);

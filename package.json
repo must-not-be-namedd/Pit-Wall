@@ -4,13 +4,13 @@
   "version": "2.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "start": "tsx server.ts --production",
-    "build": "vite build",
-    "preview": "vite build && tsx server.ts --production",
+    "dev": "node --import tsx server.ts",
+    "start": "node --import tsx server.ts --production",
+    "build": "node ./node_modules/vite/bin/vite.js build",
+    "preview": "node ./node_modules/vite/bin/vite.js build && node --import tsx server.ts --production",
     "clean": "node -e \"const fs=require('fs');['dist','server.js'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}))\"",
-    "lint": "tsc --noEmit",
-    "lint:rules": "eslint firestore.rules",
+    "lint": "node ./node_modules/typescript/bin/tsc --noEmit",
+    "lint:rules": "node ./node_modules/eslint/bin/eslint.js firestore.rules",
     "test": "node --import tsx shared/reconciliation.test.ts && node --import tsx firestore.rules.test.ts && node --import tsx server/services/pdfProcessor.test.ts && node --import tsx server/services/uploadManager.test.ts && node --import tsx server/routes/api.test.ts"
   },
   "dependencies": {
