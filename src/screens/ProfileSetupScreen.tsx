@@ -3,12 +3,14 @@ import { AlertCircle, ArrowRight, CheckCircle2 } from 'lucide-react';
 import type { ClassLevel, PreferredLanguage } from '../../shared/types';
 import { PitWallLogo, StartLightsIndicator } from '../components/MotorsportMotifs';
 import { useAuth } from '../context/AuthContext';
+import { useSound } from '../context/SoundContext';
 
 const BOARDS = ['CBSE', 'ICSE / ISC', 'State Board', 'IB', 'Cambridge (IGCSE / A-Level)', 'Other'];
 const STREAMS = ['Science (PCM)', 'Science (PCB)', 'Commerce', 'Humanities / Arts', 'General (Class 10)'];
 
 export function ProfileSetupScreen({ onSaved }: { onSaved: () => void }) {
   const { firebaseUser, profile, saveProfile } = useAuth();
+  const { setSoundEnabled: applyGlobalSound } = useSound();
 
   const [displayName, setDisplayName] = useState(
     profile?.displayName || firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || ''
@@ -21,7 +23,8 @@ export function ProfileSetupScreen({ onSaved }: { onSaved: () => void }) {
     profile?.preferredLanguage || 'en'
   );
   const [goal, setGoal] = useState(profile?.goal || '');
-  const [soundEnabled, setSoundEnabled] = useState(profile?.soundEnabled ?? true);
+  // Silent operation by default until student explicitly opts in
+  const [soundEnabled, setSoundEnabled] = useState(profile?.soundEnabled ?? false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,6 +52,7 @@ export function ProfileSetupScreen({ onSaved }: { onSaved: () => void }) {
         onboardingCompleted: true,
         accountStatus: 'active',
       });
+      applyGlobalSound(soundEnabled, { playPreview: soundEnabled });
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save student profile.');

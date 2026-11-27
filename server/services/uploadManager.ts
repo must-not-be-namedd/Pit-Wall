@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PITWALL_CONFIG } from '../config/gemini';
-import type { DocumentRole, UploadedFileMeta } from '../../shared/types';
+import type { DocumentRole, UploadedFileMeta, UploadSessionStatus } from '../../shared/types';
 import { inspectPdfPageCount } from './pdfProcessor';
 
 export interface UploadSession {
@@ -121,15 +121,22 @@ export function initUploadSession(params: {
   if (params.totalSizeBytes > PITWALL_CONFIG.maxFileBytes) {
     throw Object.assign(
       new Error(
-        `File exceeds the transient server memory/storage safety ceiling (${Math.round(
+        `File exceeds the transient container storage/memory ceiling (${Math.round(
           PITWALL_CONFIG.maxFileBytes / (1024 * 1024)
         )} MB per document). Split or compress the scan and retry.`
       ),
       { statusCode: 413, code: 'FILE_TOO_LARGE' }
     );
   }
-  if (!Number.isInteger(params.totalChunks) || params.totalChunks < 1 || params.totalChunks > 200) {
-    throw Object.assign(new Error('Invalid chunk count.'), { statusCode: 400, code: 'INVALID_CHUNKS' });
+  if (
+    !Number.isInteger(params.totalChunks) ||
+    params.totalChunks < 1 ||
+    params.totalChunks > PITWALL_CONFIG.maxUploadChunks
+  ) {
+    throw Object.assign(
+      new Error(`Invalid chunk count (must be 1 to ${PITWALL_CONFIG.maxUploadChunks}).`),
+      { statusCode: 400, code: 'INVALID_CHUNKS' }
+    );
   }
 
   const uploadId = `upl_${crypto.randomBytes(12).toString('hex')}`;
@@ -175,6 +182,24 @@ export function getOwnedUploadSession(uploadId: string, ownerUid: string): Uploa
     });
   }
   return session;
+}
+
+export function getOwnedUploadStatus(uploadId: string, ownerUid: string): UploadSessionStatus {
+  const s = getOwnedUploadSession(uploadId, ownerUid);
+  return {
+    uploadId: s.uploadId,
+    role: s.role,
+    fileName: s.fileName,
+    mimeType: s.detectedMimeType || s.declaredMimeType,
+    totalSizeBytes: s.totalSizeBytes,
+    totalChunks: s.totalChunks,
+    chunkSizeBytes: PITWALL_CONFIG.uploadChunkBytes,
+    receivedChunks: [...s.receivedChunks],
+    receivedBytes: s.receivedBytes,
+    pageCount: s.pageCount,
+    status: s.status,
+    updatedAt: s.updatedAt,
+  };
 }
 
 export function appendUploadChunk(params: {
@@ -226,6 +251,17 @@ export function appendUploadChunk(params: {
 
 export async function finalizeUploadSession(uploadId: string, ownerUid: string): Promise<UploadedFileMeta> {
   const session = getOwnedUploadSession(uploadId, ownerUid);
+  if (session.status === 'ready') {
+    return {
+      uploadId: session.uploadId,
+      role: session.role,
+      fileName: session.fileName,
+      mimeType: session.detectedMimeType || session.declaredMimeType,
+      sizeBytes: session.totalSizeBytes,
+      pageCount: session.pageCount,
+    };
+  }
+
   if (session.receivedChunks.length !== session.totalChunks) {
     throw Object.assign(
       new Error(
@@ -267,7 +303,7 @@ export async function finalizeUploadSession(uploadId: string, ownerUid: string):
     pageCount = await inspectPdfPageCount(session.filePath);
   }
 
-  // Compute short SHA-256 prefix without buffering whole file into RAM
+  // Compute short SHA-256 prefix via stream without buffering whole file into RAM
   const hash = crypto.createHash('sha256');
   await new Promise<void>((resolve, reject) => {
     const stream = fs.createReadStream(session.filePath);

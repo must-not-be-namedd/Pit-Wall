@@ -1,15 +1,20 @@
-import React from 'react';
+import React, { Suspense, useState } from 'react';
 import {
   ArrowRight,
+  Box,
   ChevronRight,
   FilePlus2,
   History,
+  Radio,
   TrendingUp,
   Wrench,
 } from 'lucide-react';
 import { ensureAttemptSummary } from '../../shared/reconciliation';
 import type { DailyActivityRecord, SavedExamAttempt, UserProfile } from '../../shared/types';
 import type { AppRoute } from '../components/AppShell';
+import { AnimatedTelemetryValue, CircuitTrackTelemetrySvg } from '../components/MotorsportMotifs';
+
+const LazyPitWall3DStage = React.lazy(() => import('../components/PitWall3DStage'));
 
 function getGreeting(): string {
   const hour = new Date().getHours();
@@ -31,8 +36,9 @@ export function DashboardScreen({
   dailyActivity: DailyActivityRecord[];
   loadingAttempts: boolean;
   onNavigate: (route: AppRoute) => void;
-  onOpenAttempt: (attemptId: string, tab?: 'overview' | 'mistakes' | 'strategy') => void;
+  onOpenAttempt: (attemptId: string, tab?: 'overview' | 'mistakes' | 'strategy' | 'radio') => void;
 }) {
+  const [showBay3D, setShowBay3D] = useState(true);
   const firstName = (profile?.displayName || 'Driver').split(' ')[0];
   const recentAttempts = attempts.slice(0, 4);
   const latestAttempt = attempts[0] ?? null;
@@ -51,34 +57,94 @@ export function DashboardScreen({
     (d) => d.analysisCount > 0 || d.strategiesCompletedCount > 0
   ).length;
 
+  const telemetryAccent =
+    avgPct === null ? '#00A9A5' : avgPct >= 80 ? '#00A9A5' : avgPct >= 60 ? '#3B82F6' : '#F9C846';
+
   return (
     <div className="space-y-8">
-      {/* Hero Banner */}
-      <section className="relative overflow-hidden rounded-xl bg-[#0E1A30] border border-[#1E3254] p-6 sm:p-8">
-        <div className="pitwall-checkered-strip absolute top-0 right-0 w-40 h-full opacity-40 pointer-events-none" />
-        <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-2">
-            <p className="text-xs font-mono-tabular text-[#22D3EE]">
-              {profile ? `${profile.classLevel} · ${profile.board}${profile.goal ? ` · Target: ${profile.goal}` : ''}` : 'RACE CONTROL'}
-            </p>
+      {/* Hero Banner + Optional 3D Pit-Bay Stage */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        <div
+          className={`${
+            showBay3D ? 'lg:col-span-7' : 'lg:col-span-12'
+          } relative overflow-hidden rounded-xl bg-[#0E1A30] border border-[#1E3254] p-6 sm:p-8 flex flex-col justify-between gap-6`}
+        >
+          <div className="pitwall-checkered-strip absolute top-0 right-0 w-40 h-full opacity-35 pointer-events-none" />
+          <div className="relative space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-mono-tabular text-[#22D3EE]">
+                {profile
+                  ? `${profile.classLevel} · ${profile.board}${
+                      profile.goal ? ` · Target: ${profile.goal}` : ''
+                    }`
+                  : 'RACE CONTROL'}
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowBay3D((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#081020] hover:bg-[#12213C] border border-[#1E3254] text-[11px] text-[#94A3B8] hover:text-white transition-colors"
+              >
+                <Box className="w-3.5 h-3.5 text-[#22D3EE]" />
+                {showBay3D ? 'Hide 3D Bay' : 'Show 3D Bay'}
+              </button>
+            </div>
             <h2 className="font-display text-2xl sm:text-3xl font-bold text-white">
               {getGreeting()}, {firstName}
             </h2>
-            <p className="text-sm text-[#94A3B8] max-w-xl">
+            <p className="text-sm text-[#94A3B8] max-w-xl leading-relaxed">
               {totalAnalyses === 0
                 ? 'Ready for your first lap? Upload a marked answer sheet or log section marks to generate an evidence-backed debrief.'
-                : `You have ${totalAnalyses} saved exam debrief${totalAnalyses === 1 ? '' : 's'} in your telemetry archive. Ready for your next lap?`}
+                : `You have ${totalAnalyses} saved exam debrief${
+                    totalAnalyses === 1 ? '' : 's'
+                  } in your telemetry archive. Ready for your next lap or a radio check-in?`}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('exam_setup')}
-            className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
-          >
-            <FilePlus2 className="w-4 h-4" />
-            Analyse New Exam
-          </button>
+
+          <div className="relative flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onNavigate('exam_setup')}
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-sm font-semibold transition-colors whitespace-nowrap"
+            >
+              <FilePlus2 className="w-4 h-4" />
+              Analyse New Exam
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (latestAttempt) {
+                  onOpenAttempt(latestAttempt.attemptId, 'radio');
+                } else {
+                  onNavigate('engineers_radio');
+                }
+              }}
+              className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-lg bg-[#081020] hover:bg-[#12213C] border border-[#1E3254] text-[#E6EBF5] text-sm font-semibold transition-colors whitespace-nowrap"
+            >
+              <Radio className="w-4 h-4 text-[#22D3EE]" />
+              Open Engineer’s Radio
+            </button>
+          </div>
         </div>
+
+        {showBay3D && (
+          <div className="lg:col-span-5">
+            <Suspense
+              fallback={
+                <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-5 h-full flex items-center justify-center">
+                  <CircuitTrackTelemetrySvg className="w-full h-auto max-h-52" />
+                </div>
+              }
+            >
+              <LazyPitWall3DStage
+                mode="dashboard"
+                statusBadge="RACE CONTROL · 3D TELEMETRY"
+                subtitle="Drag to orbit · Zero occlusion"
+                accentColor={telemetryAccent}
+                heightClass="h-56 sm:h-60"
+              />
+            </Suspense>
+          </div>
+        )}
       </section>
 
       {/* 4 Command Action Cards (Matches Reference Screen 05) */}
@@ -94,7 +160,7 @@ export function DashboardScreen({
           <div>
             <div className="font-display text-base font-semibold text-white">Analyse New Exam</div>
             <p className="text-xs text-[#94A3B8] mt-1">
-              Upload your papers or log manual marks for a full debrief
+              Upload marked papers (large PDFs or photos) or log manual marks
             </p>
           </div>
         </button>
@@ -161,7 +227,7 @@ export function DashboardScreen({
         <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-5">
           <div className="text-xs text-[#94A3B8]">Saved Exam Debriefs</div>
           <div className="font-display text-2xl font-bold text-white mt-1 tabular-nums">
-            {totalAnalyses}
+            <AnimatedTelemetryValue value={totalAnalyses} />
           </div>
           <div className="text-xs text-[#64748B] mt-1">
             {totalAnalyses === 0 ? 'No papers evaluated yet' : 'Stored privately in Firestore'}
@@ -170,7 +236,15 @@ export function DashboardScreen({
         <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-5">
           <div className="text-xs text-[#94A3B8]">Verified Average Score</div>
           <div className="font-display text-2xl font-bold text-[#22D3EE] mt-1 tabular-nums">
-            {avgPct !== null ? `${avgPct}%` : '—'}
+            {avgPct !== null ? (
+              <AnimatedTelemetryValue
+                value={avgPct}
+                decimals={Number.isInteger(avgPct) ? 0 : 1}
+                suffix="%"
+              />
+            ) : (
+              '—'
+            )}
           </div>
           <div className="text-xs text-[#64748B] mt-1">
             {scoredAttempts.length > 0
@@ -181,7 +255,7 @@ export function DashboardScreen({
         <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-5">
           <div className="text-xs text-[#94A3B8]">Meaningful Study Days</div>
           <div className="font-display text-2xl font-bold text-[#F9C846] mt-1 tabular-nums">
-            {activeDays}
+            <AnimatedTelemetryValue value={activeDays} />
           </div>
           <div className="text-xs text-[#64748B] mt-1">
             Counted from completed analyses & Pit-Stop drills
@@ -195,7 +269,7 @@ export function DashboardScreen({
           <div>
             <h3 className="font-display text-base font-semibold text-white">Recent Saved Attempts</h3>
             <p className="text-xs text-[#94A3B8] mt-0.5">
-              Select any completed debrief to inspect marks, evidence, and strategy
+              Select any completed debrief to inspect marks, evidence, strategy, or Engineer’s Radio Q&A
             </p>
           </div>
           {attempts.length > 0 && (

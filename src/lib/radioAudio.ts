@@ -1,39 +1,11 @@
+import { triggerPitWallSound } from './soundEngine';
+
 /**
- * Original, user-triggered Web Audio race-engineer radio chime and optional Speech Synthesis debrief.
+ * Original, user-triggered race-engineer radio chime and optional Speech Synthesis debrief.
  * Strictly user-triggered — NEVER autoplays.
  */
-
-export function playRadioTelemetryChime(): void {
-  if (typeof window === 'undefined') return;
-  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) return;
-
-  try {
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-
-    // Two clean pit-wall intercom tones (880 Hz -> 1175 Hz)
-    const freqs = [880, 1174.66];
-    freqs.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
-      gain.gain.setValueAtTime(0.001, now + idx * 0.11);
-      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.11 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.1);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.11);
-      osc.stop(now + idx * 0.11 + 0.11);
-    });
-
-    setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 500);
-  } catch {
-    // Ignore blocked audio context
-  }
+export function playRadioTelemetryChime(volume?: number): void {
+  triggerPitWallSound('radio_ptt', { enabled: true, volume, forcePreview: true });
 }
 
 export function isSpeechSupported(): boolean {
@@ -50,18 +22,23 @@ export function speakRadioDebrief(params: {
   text: string;
   language: 'en' | 'hi';
   soundEnabled: boolean;
+  volume?: number;
   onEnd?: () => void;
 }): boolean {
   if (!isSpeechSupported()) return false;
   window.speechSynthesis.cancel();
   if (params.soundEnabled) {
-    playRadioTelemetryChime();
+    playRadioTelemetryChime(params.volume);
   }
 
-  const utterance = new SpeechSynthesisUtterance(params.text);
+  const cleanText = params.text.replace(/[#*_`>]/g, ' ').replace(/\s+/g, ' ').trim();
+  const utterance = new SpeechSynthesisUtterance(cleanText);
   utterance.lang = params.language === 'hi' ? 'hi-IN' : 'en-IN';
   utterance.rate = 0.98;
   utterance.pitch = 1.0;
+  if (typeof params.volume === 'number') {
+    utterance.volume = Math.max(0.1, Math.min(1, params.volume));
+  }
   utterance.onend = () => params.onEnd?.();
   utterance.onerror = () => params.onEnd?.();
   window.speechSynthesis.speak(utterance);

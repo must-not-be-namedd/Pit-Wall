@@ -56,7 +56,7 @@ function loadExistingJobs(): void {
       const raw = JSON.parse(fs.readFileSync(path.resolve(JOBS_DIR, file), 'utf8')) as StoredAnalysisJob;
       if (raw && raw.jobId && raw.ownerUid) {
         // Recover interrupted in-flight jobs honestly after server restart
-        if (['queued', 'processing', 'validating', 'saving'].includes(raw.status)) {
+        if (['queued', 'processing', 'validating'].includes(raw.status)) {
           raw.status = 'analysis_failed';
           raw.error = {
             code: 'INTERRUPTED_BY_RESTART',
@@ -84,6 +84,7 @@ function toPublicResponse(job: StoredAnalysisJob): AnalysisJobResponse {
     ownerUid: job.ownerUid,
     status: job.status,
     progress: job.progress,
+    retryCount: job.retryCount ?? 0,
     error: job.error ?? null,
     report: job.report ?? null,
     createdAt: job.createdAt,
@@ -136,6 +137,48 @@ export function cancelOwnedJob(jobId: string, ownerUid: string): AnalysisJobResp
   }
   job.cancelled = true;
   transitionJob(job, 'cancelled', 'Analysis cancelled by student.');
+  for (const id of [
+    ...job.uploadIds.answerSheets,
+    ...job.uploadIds.questionPapers,
+    ...job.uploadIds.markingSchemes,
+  ]) {
+    cleanupUploadFile(id);
+  }
+  return toPublicResponse(job);
+}
+
+/**
+ * Records the client's Firestore persistence outcome (`completed` vs `persistence_failed`)
+ * so browser refreshes can recover an unpersisted report without re-running Gemini.
+ */
+export function recordJobPersistenceOutcome(params: {
+  jobId: string;
+  ownerUid: string;
+  persisted: boolean;
+  errorMessage?: string;
+}): AnalysisJobResponse {
+  const job = jobs.get(params.jobId);
+  if (!job) {
+    throw Object.assign(new Error('Analysis job not found.'), { statusCode: 404, code: 'JOB_NOT_FOUND' });
+  }
+  if (job.ownerUid !== params.ownerUid) {
+    throw Object.assign(new Error('Forbidden.'), { statusCode: 403, code: 'JOB_FORBIDDEN' });
+  }
+
+  if (params.persisted) {
+    job.error = null;
+    transitionJob(job, 'completed', 'Evidence-backed report saved to Firestore');
+  } else {
+    const msg =
+      params.errorMessage?.slice(0, 260) ||
+      'Validated report generated, but Firestore persistence failed. Retry saving safely without re-analysing.';
+    job.error = {
+      code: 'PERSISTENCE_FAILED',
+      message: msg,
+      recoverable: true,
+    };
+    transitionJob(job, 'persistence_failed', msg);
+  }
   return toPublicResponse(job);
 }
 
@@ -160,7 +203,10 @@ export async function createAndRunAnalysisJob(params: {
   const existingJobId = idempotencyIndex.get(idemComposite);
   if (existingJobId) {
     const existing = jobs.get(existingJobId);
-    if (existing && existing.status !== 'analysis_failed' && existing.status !== 'validation_failed') {
+    if (
+      existing &&
+      !['analysis_failed', 'validation_failed', 'upload_failed', 'cancelled'].includes(existing.status)
+    ) {
       logInfo({
         requestId: params.requestId,
         jobId: existing.jobId,
@@ -214,16 +260,21 @@ export async function createAndRunAnalysisJob(params: {
     uploadIds,
     manualSections: params.manualSections,
     overallObtainedOverride: params.overallObtainedOverride,
+    retryCount: 0,
     status: 'created',
     progress: {
       stage: 'created',
       stageLabel: 'Examination attempt created',
       pagesTotal: totalPages,
       pagesProcessed: 0,
-      batchesTotal: params.inputMode === 'upload' ? Math.max(1, Math.ceil(totalPages / PITWALL_CONFIG.pdfBatchPages)) : 1,
+      batchesTotal:
+        params.inputMode === 'upload'
+          ? Math.max(1, Math.ceil(totalPages / PITWALL_CONFIG.pdfBatchPages))
+          : 1,
       batchesCompleted: 0,
       stageTimestamps: {
         created: now,
+        uploading: now,
       },
     },
     error: null,
@@ -237,7 +288,6 @@ export async function createAndRunAnalysisJob(params: {
   persistJob(job);
 
   if (params.inputMode === 'manual') {
-    // Manual entry executes synchronously with deterministic server validation
     executeManualJob(job, params.requestId);
     return toPublicResponse(job);
   }
@@ -251,7 +301,11 @@ export async function createAndRunAnalysisJob(params: {
   return toPublicResponse(job);
 }
 
-export async function retryOwnedJob(jobId: string, ownerUid: string, requestId: string): Promise<AnalysisJobResponse> {
+export async function retryOwnedJob(
+  jobId: string,
+  ownerUid: string,
+  requestId: string
+): Promise<AnalysisJobResponse> {
   const job = jobs.get(jobId);
   if (!job) {
     throw Object.assign(new Error('Analysis job not found.'), { statusCode: 404, code: 'JOB_NOT_FOUND' });
@@ -259,8 +313,8 @@ export async function retryOwnedJob(jobId: string, ownerUid: string, requestId: 
   if (job.ownerUid !== ownerUid) {
     throw Object.assign(new Error('Forbidden.'), { statusCode: 403, code: 'JOB_FORBIDDEN' });
   }
-  if (job.status === 'completed') {
-    // Never create duplicate completed reports on retry
+  // If report was already generated (completed or persistence_failed), return it idempotently so client can save without re-calling Gemini!
+  if ((job.status === 'completed' || job.status === 'persistence_failed' || job.status === 'saving') && job.report) {
     return toPublicResponse(job);
   }
   if (job.status === 'processing' || job.status === 'queued') {
@@ -269,6 +323,7 @@ export async function retryOwnedJob(jobId: string, ownerUid: string, requestId: 
 
   job.cancelled = false;
   job.error = null;
+  job.retryCount = (job.retryCount ?? 0) + 1;
 
   if (job.inputMode === 'manual') {
     executeManualJob(job, requestId);
@@ -277,17 +332,24 @@ export async function retryOwnedJob(jobId: string, ownerUid: string, requestId: 
 
   // Verify transient upload files are still present
   try {
-    for (const id of [...job.uploadIds.answerSheets, ...job.uploadIds.questionPapers, ...job.uploadIds.markingSchemes]) {
+    for (const id of [
+      ...job.uploadIds.answerSheets,
+      ...job.uploadIds.questionPapers,
+      ...job.uploadIds.markingSchemes,
+    ]) {
       getOwnedUploadSession(id, ownerUid);
     }
   } catch {
-    throw Object.assign(
-      new Error('Transient uploaded files were already cleaned up. Please re-upload your paper to run a fresh analysis.'),
-      { statusCode: 410, code: 'TRANSIENT_FILES_EXPIRED' }
-    );
+    job.error = {
+      code: 'TRANSIENT_FILES_EXPIRED',
+      message: 'Transient uploaded files were already cleaned up. Please re-upload your paper to run a fresh analysis.',
+      recoverable: false,
+    };
+    transitionJob(job, 'upload_failed', job.error.message);
+    throw Object.assign(new Error(job.error.message), { statusCode: 410, code: 'TRANSIENT_FILES_EXPIRED' });
   }
 
-  transitionJob(job, 'queued', 'Re-queued for multimodal Gemini analysis');
+  transitionJob(job, 'queued', `Re-queued for multimodal Gemini analysis (Retry #${job.retryCount})`);
   void executeUploadAnalysisJob(job, requestId);
   return toPublicResponse(job);
 }
@@ -305,7 +367,7 @@ function executeManualJob(job: StoredAnalysisJob, requestId: string): void {
       overallObtainedOverride: job.overallObtainedOverride,
     });
     job.progress.batchesCompleted = 1;
-    transitionJob(job, 'saving', 'Report validated — ready to persist to Firestore');
+    transitionJob(job, 'saving', 'Report validated — persisting to Firestore');
     job.report = report;
     transitionJob(job, 'completed', 'Manual debrief ready');
     logInfo({
@@ -386,7 +448,7 @@ async function executeUploadAnalysisJob(job: StoredAnalysisJob, requestId: strin
       requestId,
       jobId: job.jobId,
       operation: 'analysis.upload.completed',
-      modelId: PITWALL_CONFIG.geminiModel,
+      modelId: report.modelId ?? PITWALL_CONFIG.geminiModel,
       durationMs: Date.now() - start,
       detail: `Processed ${report.counts.pagesProcessed} pages across ${report.counts.batchesProcessed} batch(es)`,
     });

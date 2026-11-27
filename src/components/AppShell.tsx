@@ -1,13 +1,16 @@
 import React from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   FilePlus2,
   History,
   Home,
+  Radio,
   Settings,
   TrendingUp,
 } from 'lucide-react';
 import type { UserProfile } from '../../shared/types';
-import { PitWallLogo } from './MotorsportMotifs';
+import { useSound } from '../context/SoundContext';
+import { PitWallLogo, SoundControlPopover } from './MotorsportMotifs';
 
 export type AppRoute =
   | 'welcome'
@@ -21,6 +24,8 @@ export type AppRoute =
   | 'debrief_overview'
   | 'debrief_mistakes'
   | 'debrief_strategy'
+  | 'debrief_radio'
+  | 'engineers_radio'
   | 'history'
   | 'progress'
   | 'settings';
@@ -36,11 +41,17 @@ interface AppShellProps {
   children: React.ReactNode;
 }
 
-const NAV_ITEMS: Array<{ id: AppRoute; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
+const NAV_ITEMS: Array<{
+  id: AppRoute;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
   { id: 'dashboard', label: 'Race Control', shortLabel: 'Home', icon: Home },
   { id: 'exam_setup', label: 'New Exam', shortLabel: 'New Lap', icon: FilePlus2 },
   { id: 'history', label: 'Race History', shortLabel: 'History', icon: History },
   { id: 'progress', label: 'Your Progress', shortLabel: 'Progress', icon: TrendingUp },
+  { id: 'engineers_radio', label: 'Engineer’s Radio', shortLabel: 'Radio', icon: Radio },
   { id: 'settings', label: 'Profile & Settings', shortLabel: 'Settings', icon: Settings },
 ];
 
@@ -51,7 +62,10 @@ function isNavActive(navId: AppRoute, activeRoute: AppRoute): boolean {
   }
   if (
     navId === 'history' &&
-    (activeRoute === 'debrief_overview' || activeRoute === 'debrief_mistakes' || activeRoute === 'debrief_strategy')
+    (activeRoute === 'debrief_overview' ||
+      activeRoute === 'debrief_mistakes' ||
+      activeRoute === 'debrief_strategy' ||
+      activeRoute === 'debrief_radio')
   ) {
     return true;
   }
@@ -68,6 +82,8 @@ export function AppShell({
   headerAction,
   children,
 }: AppShellProps) {
+  const shouldReduceMotion = useReducedMotion();
+  const { playCue } = useSound();
   const displayName = profile?.displayName || userEmail?.split('@')[0] || 'Student';
   const initials = displayName
     .split(' ')
@@ -75,6 +91,13 @@ export function AppShell({
     .slice(0, 2)
     .map((s) => s[0]?.toUpperCase() || '')
     .join('');
+
+  const handleNavClick = (target: AppRoute) => {
+    if (target !== activeRoute) {
+      playCue('transition');
+      onNavigate(target);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-[#081020] text-[#E6EBF5] flex flex-col lg:flex-row">
@@ -86,7 +109,7 @@ export function AppShell({
         <div className="h-16 px-5 flex items-center border-b border-[#1E3254]">
           <button
             type="button"
-            onClick={() => onNavigate('dashboard')}
+            onClick={() => handleNavClick('dashboard')}
             className="text-left focus-visible:outline-2"
             aria-label="Go to Pit Wall Race Control"
           >
@@ -102,16 +125,27 @@ export function AppShell({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onNavigate(item.id)}
+                onClick={() => handleNavClick(item.id)}
                 aria-current={active ? 'page' : undefined}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-[#102A56] text-white border border-[#2D68BA]/60'
                     : 'text-[#94A3B8] hover:text-[#E6EBF5] hover:bg-[#0E1A30] border border-transparent'
                 }`}
               >
-                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#F9C846]' : 'text-[#64748B]'}`} />
-                <span>{item.label}</span>
+                <span className="flex items-center gap-3">
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${
+                      active ? 'text-[#F9C846]' : item.id === 'engineers_radio' ? 'text-[#22D3EE]' : 'text-[#64748B]'
+                    }`}
+                  />
+                  <span>{item.label}</span>
+                </span>
+                {item.id === 'engineers_radio' && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#00A9A5]/15 text-[10px] font-mono-tabular text-[#22D3EE]">
+                    AI
+                  </span>
+                )}
               </button>
             );
           })}
@@ -120,7 +154,7 @@ export function AppShell({
         <div className="p-4 border-t border-[#1E3254]">
           <button
             type="button"
-            onClick={() => onNavigate('settings')}
+            onClick={() => handleNavClick('settings')}
             className="w-full flex items-center gap-3 p-2.5 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#1E3254] transition-colors text-left"
           >
             <div className="w-9 h-9 rounded-full bg-[#102A56] border border-[#2D68BA] flex items-center justify-center font-display text-xs font-bold text-[#E6EBF5] shrink-0">
@@ -143,7 +177,7 @@ export function AppShell({
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => onNavigate('dashboard')}
+              onClick={() => handleNavClick('dashboard')}
               className="lg:hidden shrink-0"
               aria-label="Go to Race Control"
             >
@@ -158,18 +192,29 @@ export function AppShell({
               )}
             </div>
           </div>
-          {headerAction && <div className="shrink-0">{headerAction}</div>}
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <SoundControlPopover />
+            {headerAction}
+          </div>
         </header>
 
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-          {children}
+          <motion.div
+            key={activeRoute}
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: shouldReduceMotion ? 0 : 0.18, ease: 'easeOut' }}
+          >
+            {children}
+          </motion.div>
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (Compact <= 64px, >= 44px touch targets) */}
+      {/* Mobile Bottom Navigation (>= 44px touch targets) */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 h-16 bg-[#0A1326]/95 backdrop-blur border-t border-[#1E3254] z-30 grid grid-cols-5"
+        className="lg:hidden fixed bottom-0 inset-x-0 h-16 bg-[#0A1326]/95 backdrop-blur border-t border-[#1E3254] z-30 grid grid-cols-6"
       >
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -178,14 +223,14 @@ export function AppShell({
             <button
               key={item.id}
               type="button"
-              onClick={() => onNavigate(item.id)}
+              onClick={() => handleNavClick(item.id)}
               aria-current={active ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-1 min-h-[44px] text-[11px] font-medium transition-colors ${
+              className={`flex flex-col items-center justify-center gap-1 min-h-[44px] text-[10px] font-medium transition-colors ${
                 active ? 'text-[#F9C846]' : 'text-[#94A3B8]'
               }`}
             >
               <Icon className="w-4 h-4" />
-              <span className="truncate max-w-[68px]">{item.shortLabel}</span>
+              <span className="truncate max-w-[58px]">{item.shortLabel}</span>
             </button>
           );
         })}

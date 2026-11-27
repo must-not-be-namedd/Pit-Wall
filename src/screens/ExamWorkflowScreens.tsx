@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -32,10 +32,14 @@ import {
   createAnalysisJob,
   deleteUploadedFile,
   fetchAnalysisJob,
+  reportJobPersistence,
   retryAnalysisJob,
   uploadFileInChunks,
 } from '../lib/apiClient';
-import { StartLightsIndicator } from '../components/MotorsportMotifs';
+import { CircuitTrackTelemetrySvg, StartLightsIndicator } from '../components/MotorsportMotifs';
+import { useSound } from '../context/SoundContext';
+
+const LazyPitWall3DStage = React.lazy(() => import('../components/PitWall3DStage'));
 
 const SUBJECT_PRESETS = [
   'Mathematics',
@@ -112,6 +116,7 @@ export function ExamSetupScreen({
   initialInputMode: InputMode;
   onContinue: (metadata: ExamMetadata, inputMode: InputMode) => void;
 }) {
+  const { playCue } = useSound();
   const today = new Date().toISOString().slice(0, 10);
   const [inputMode, setInputMode] = useState<InputMode>(initialInputMode);
   const [subject, setSubject] = useState(initialMetadata?.subject || 'Mathematics');
@@ -152,6 +157,7 @@ export function ExamSetupScreen({
       return;
     }
 
+    playCue('confirm');
     const finalExamName = examName.trim() || `${resolvedSubject} — ${examType}`;
     onContinue(
       {
@@ -405,15 +411,18 @@ export function ExamSetupScreen({
 }
 
 // =============================================================================
-// Screen 7: Paper Upload & Manual Marks Entry
+// Screen 7: Paper Upload (Resumable Chunked + Interrupted Recovery) & Manual Entry
 // =============================================================================
 interface UploadingItem {
   localId: string;
+  file: File;
   role: DocumentRole;
   fileName: string;
   sizeBytes: number;
   percent: number;
   status: 'uploading' | 'ready' | 'failed';
+  uploadId?: string;
+  resumable?: boolean;
   error?: string;
   meta?: UploadedFileMeta;
   abortController?: AbortController;
@@ -436,16 +445,115 @@ export function PaperUploadOrManualScreen({
   onBack: () => void;
   onJobStarted: (job: AnalysisJobResponse) => void;
 }) {
+  const { playCue } = useSound();
   const [items, setItems] = useState<UploadingItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  // Manual marks entry state
-  const [sections, setSections] = useState<Array<{ id: string; sectionName: string; topic: string; marksObtained: string; maximumMarks: string }>>([
-    { id: 's1', sectionName: 'Section A — MCQs / Objective', topic: '', marksObtained: '', maximumMarks: String(Math.round(metadata.maximumMarks * 0.25)) },
-    { id: 's2', sectionName: 'Section B — Short Answer', topic: '', marksObtained: '', maximumMarks: String(Math.round(metadata.maximumMarks * 0.35)) },
-    { id: 's3', sectionName: 'Section C — Long Answer', topic: '', marksObtained: '', maximumMarks: String(Math.max(1, metadata.maximumMarks - Math.round(metadata.maximumMarks * 0.25) - Math.round(metadata.maximumMarks * 0.35))) },
+  const [sections, setSections] = useState<
+    Array<{ id: string; sectionName: string; topic: string; marksObtained: string; maximumMarks: string }>
+  >([
+    {
+      id: 's1',
+      sectionName: 'Section A — MCQs / Objective',
+      topic: '',
+      marksObtained: '',
+      maximumMarks: String(Math.round(metadata.maximumMarks * 0.25)),
+    },
+    {
+      id: 's2',
+      sectionName: 'Section B — Short Answer',
+      topic: '',
+      marksObtained: '',
+      maximumMarks: String(Math.round(metadata.maximumMarks * 0.35)),
+    },
+    {
+      id: 's3',
+      sectionName: 'Section C — Long Answer',
+      topic: '',
+      marksObtained: '',
+      maximumMarks: String(
+        Math.max(
+          1,
+          metadata.maximumMarks -
+            Math.round(metadata.maximumMarks * 0.25) -
+            Math.round(metadata.maximumMarks * 0.35)
+        )
+      ),
+    },
   ]);
+
+  const executeFileUpload = async (
+    localId: string,
+    file: File,
+    role: DocumentRole,
+    existingUploadId?: string
+  ) => {
+    const controller = new AbortController();
+    setItems((prev) =>
+      prev.map((it) =>
+        it.localId === localId
+          ? { ...it, status: 'uploading', error: undefined, abortController: controller }
+          : it
+      )
+    );
+
+    try {
+      const meta = await uploadFileInChunks({
+        file,
+        role,
+        existingUploadId,
+        signal: controller.signal,
+        onSessionInitialized: (sessionUploadId) => {
+          setItems((prev) =>
+            prev.map((it) =>
+              it.localId === localId ? { ...it, uploadId: sessionUploadId } : it
+            )
+          );
+        },
+        onProgress: (percent) => {
+          setItems((prev) =>
+            prev.map((it) => (it.localId === localId ? { ...it, percent } : it))
+          );
+        },
+      });
+      setItems((prev) =>
+        prev.map((it) =>
+          it.localId === localId
+            ? {
+                ...it,
+                percent: 100,
+                status: 'ready',
+                meta,
+                uploadId: meta.uploadId,
+                resumable: false,
+                abortController: undefined,
+              }
+            : it
+        )
+      );
+      playCue('confirm');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Upload failed.';
+      const resumable = Boolean((err as { resumable?: boolean })?.resumable);
+      const savedUploadId = (err as { uploadId?: string })?.uploadId;
+      setItems((prev) =>
+        prev.map((it) =>
+          it.localId === localId
+            ? {
+                ...it,
+                status: 'failed',
+                error: message,
+                resumable,
+                uploadId: savedUploadId || it.uploadId,
+                abortController: undefined,
+              }
+            : it
+        )
+      );
+      playCue('alert');
+    }
+  };
 
   const startUploadForRole = async (role: DocumentRole, fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -454,58 +562,33 @@ export function PaperUploadOrManualScreen({
     const files = Array.from(fileList);
     for (const file of files) {
       const localId = `loc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const controller = new AbortController();
-
       setItems((prev) => [
         ...prev,
         {
           localId,
+          file,
           role,
           fileName: file.name,
           sizeBytes: file.size,
           percent: 0,
           status: 'uploading',
-          abortController: controller,
         },
       ]);
-
-      try {
-        const meta = await uploadFileInChunks({
-          file,
-          role,
-          signal: controller.signal,
-          onProgress: (percent) => {
-            setItems((prev) =>
-              prev.map((it) => (it.localId === localId ? { ...it, percent } : it))
-            );
-          },
-        });
-        setItems((prev) =>
-          prev.map((it) =>
-            it.localId === localId
-              ? { ...it, percent: 100, status: 'ready', meta, abortController: undefined }
-              : it
-          )
-        );
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Upload failed.';
-        setItems((prev) =>
-          prev.map((it) =>
-            it.localId === localId
-              ? { ...it, status: 'failed', error: message, abortController: undefined }
-              : it
-          )
-        );
-      }
+      await executeFileUpload(localId, file, role);
     }
+  };
+
+  const resumeFailedItem = async (item: UploadingItem) => {
+    await executeFileUpload(item.localId, item.file, item.role, item.uploadId);
   };
 
   const removeItem = async (item: UploadingItem) => {
     if (item.abortController) {
       item.abortController.abort();
     }
-    if (item.meta?.uploadId) {
-      await deleteUploadedFile(item.meta.uploadId).catch(() => {});
+    const idToClean = item.meta?.uploadId || item.uploadId;
+    if (idToClean) {
+      await deleteUploadedFile(idToClean).catch(() => {});
     }
     setItems((prev) => prev.filter((it) => it.localId !== item.localId));
   };
@@ -535,9 +618,11 @@ export function PaperUploadOrManualScreen({
           markingSchemes: readyByRole('marking_scheme').map((i) => i.meta!.uploadId),
         },
       });
+      playCue('confirm');
       onJobStarted(job);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Failed to start analysis job.');
+      playCue('alert');
     } finally {
       setSubmitting(false);
     }
@@ -590,15 +675,16 @@ export function PaperUploadOrManualScreen({
         examMetadata: metadata,
         manualSections: parsedSections,
       });
+      playCue('confirm');
       onJobStarted(job);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Manual evaluation failed.');
+      playCue('alert');
     } finally {
       setSubmitting(false);
     }
   };
 
-  // Manual Marks Entry Mode
   if (inputMode === 'manual') {
     const sumMax = sections.reduce((acc, s) => acc + (Number(s.maximumMarks) || 0), 0);
     const sumObt = sections.reduce(
@@ -623,7 +709,14 @@ export function PaperUploadOrManualScreen({
             </div>
             <div className="text-right font-mono-tabular text-xs">
               <div className="text-[#94A3B8]">
-                Section Max Total: <span className={Math.abs(sumMax - metadata.maximumMarks) <= 0.01 ? 'text-[#00A9A5]' : 'text-[#F9C846]'}>{sumMax} / {metadata.maximumMarks}</span>
+                Section Max Total:{' '}
+                <span
+                  className={
+                    Math.abs(sumMax - metadata.maximumMarks) <= 0.01 ? 'text-[#00A9A5]' : 'text-[#F9C846]'
+                  }
+                >
+                  {sumMax} / {metadata.maximumMarks}
+                </span>
               </div>
               {allEntered && (
                 <div className="text-white mt-0.5">
@@ -780,7 +873,6 @@ export function PaperUploadOrManualScreen({
     );
   }
 
-  // Document Upload Mode (Chunked multi-file PDF + Image uploads)
   const roleCards: Array<{
     role: DocumentRole;
     title: string;
@@ -791,7 +883,7 @@ export function PaperUploadOrManualScreen({
       role: 'answer_sheet',
       title: 'Marked Answer Sheet',
       required: true,
-      subtitle: 'Required · Full PDF (20, 40+ pages supported) or multiple page images',
+      subtitle: 'Required · Full PDF (25, 45+ pages supported) or multiple page images',
     },
     {
       role: 'question_paper',
@@ -823,7 +915,7 @@ export function PaperUploadOrManualScreen({
           </div>
           {totalReadyPages > 0 && (
             <div className="font-mono-tabular text-xs text-[#22D3EE]">
-              Answer sheet pages queued: {totalReadyPages}
+              Answer sheet pages verified: {totalReadyPages}
             </div>
           )}
         </div>
@@ -831,7 +923,7 @@ export function PaperUploadOrManualScreen({
         <div className="p-3.5 rounded-lg bg-[#081020] border border-[#1E3254] text-xs text-[#94A3B8] flex items-start gap-2.5">
           <ShieldAlert className="w-4 h-4 text-[#F9C846] shrink-0 mt-0.5" />
           <div>
-            <strong className="text-[#E6EBF5]">Large PDF & Privacy Notice:</strong> Accepts PDF, JPG, JPEG, PNG, and WEBP up to 100 MB per file via 2 MB resumable chunks with zero arbitrary 20-page truncation. Original files are processed transiently on the server for Gemini evaluation and discarded immediately after validation (raw files are never stored in Firestore).
+            <strong className="text-[#E6EBF5]">Resumable Large-Document Intake & Privacy:</strong> Accepts PDF, JPG, JPEG, PNG, and WEBP up to 150 MB per document via 2 MB resumable chunks with zero arbitrary 10 MB or 20-page caps. Interrupted uploads can be resumed from the last received chunk. Under the ₹0 Starter Tier architecture, original files are processed transiently on the authenticated server and deleted immediately after validation (never stored in Firestore).
           </div>
         </div>
 
@@ -866,7 +958,6 @@ export function PaperUploadOrManualScreen({
                   <p className="text-xs text-[#94A3B8] leading-relaxed">{card.subtitle}</p>
                 </div>
 
-                {/* Uploaded files list for this slot */}
                 {roleItems.length > 0 && (
                   <div className="space-y-2">
                     {roleItems.map((it) => (
@@ -881,7 +972,7 @@ export function PaperUploadOrManualScreen({
                           <button
                             type="button"
                             onClick={() => void removeItem(it)}
-                            aria-label={`Remove ${it.fileName}`}
+                            aria-label={it.status === 'uploading' ? `Cancel upload of ${it.fileName}` : `Remove ${it.fileName}`}
                             className="text-[#64748B] hover:text-red-400 shrink-0"
                           >
                             <X className="w-3.5 h-3.5" />
@@ -894,7 +985,7 @@ export function PaperUploadOrManualScreen({
                               ? `${it.meta?.pageCount ?? 1} page${(it.meta?.pageCount ?? 1) === 1 ? '' : 's'} ready`
                               : it.status === 'uploading'
                               ? `${it.percent}%`
-                              : 'Failed'}
+                              : 'Interrupted'}
                           </span>
                         </div>
                         {it.status === 'uploading' && (
@@ -905,8 +996,18 @@ export function PaperUploadOrManualScreen({
                             />
                           </div>
                         )}
-                        {it.status === 'failed' && it.error && (
-                          <p className="text-[11px] text-red-300">{it.error}</p>
+                        {it.status === 'failed' && (
+                          <div className="space-y-1.5 pt-1">
+                            {it.error && <p className="text-[11px] text-red-300">{it.error}</p>}
+                            <button
+                              type="button"
+                              onClick={() => void resumeFailedItem(it)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-[11px] font-semibold"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              {it.resumable ? 'Resume Upload' : 'Retry Upload'}
+                            </button>
+                          </div>
                         )}
                       </div>
                     ))}
@@ -954,7 +1055,7 @@ export function PaperUploadOrManualScreen({
                 Submitting to Pit Wall…
               </>
             ) : uploadingAny ? (
-              'Waiting for Upload…'
+              'Uploading Chunks…'
             ) : (
               <>
                 Analyse Exam
@@ -969,10 +1070,11 @@ export function PaperUploadOrManualScreen({
 }
 
 // =============================================================================
-// Screen 8: Live AI Analysis ("Live Debrief" — Truthful Job State Machine)
+// Screen 8: Live AI Analysis ("Live Debrief" — Persistent Job State Machine)
 // =============================================================================
 const PIPELINE_STAGES: Array<{ state: AnalysisJobState; label: string }> = [
   { state: 'created', label: 'Attempt created & authenticated' },
+  { state: 'uploading', label: 'Resumable binary upload intake' },
   { state: 'uploaded', label: 'Documents verified & page count inspected' },
   { state: 'queued', label: 'Queued for multimodal Gemini pipeline' },
   { state: 'processing', label: 'Extracting questions, answers, marks & mistakes' },
@@ -984,13 +1086,14 @@ const PIPELINE_STAGES: Array<{ state: AnalysisJobState; label: string }> = [
 const STAGE_ORDER: Record<string, number> = {
   created: 0,
   draft: 0,
-  uploading: 0,
-  uploaded: 1,
-  queued: 2,
-  processing: 3,
-  validating: 4,
-  saving: 5,
-  completed: 6,
+  uploading: 1,
+  uploaded: 2,
+  queued: 3,
+  processing: 4,
+  validating: 5,
+  saving: 6,
+  persistence_failed: 6,
+  completed: 7,
 };
 
 export function LiveAnalysisScreen({
@@ -1002,6 +1105,7 @@ export function LiveAnalysisScreen({
   onPersistAndOpenReport: (job: AnalysisJobResponse) => Promise<void>;
   onBackToUpload: () => void;
 }) {
+  const { playCue } = useSound();
   const [job, setJob] = useState<AnalysisJobResponse>(initialJob);
   const [persisting, setPersisting] = useState(false);
   const [persistError, setPersistError] = useState<string | null>(null);
@@ -1012,6 +1116,7 @@ export function LiveAnalysisScreen({
     job.status === 'analysis_failed' ||
     job.status === 'validation_failed' ||
     job.status === 'upload_failed' ||
+    job.status === 'persistence_failed' ||
     job.status === 'cancelled';
 
   const triggerPersist = async (completedJob: AnalysisJobResponse) => {
@@ -1021,18 +1126,29 @@ export function LiveAnalysisScreen({
     setPersistError(null);
     try {
       await onPersistAndOpenReport(completedJob);
+      void reportJobPersistence({ jobId: completedJob.jobId, persisted: true });
+      playCue('analysis_complete');
     } catch (err) {
       savedAttemptIdRef.current = null;
-      setPersistError(
-        err instanceof Error ? err.message : 'Failed to save validated report to Firestore. Retry saving below.'
-      );
+      const errMsg =
+        err instanceof Error ? err.message : 'Failed to save validated report to Firestore. Retry saving below.';
+      setPersistError(errMsg);
+      const updated = await reportJobPersistence({
+        jobId: completedJob.jobId,
+        persisted: false,
+        errorMessage: errMsg,
+      });
+      if (updated) {
+        setJob(updated);
+      }
+      playCue('alert');
     } finally {
       setPersisting(false);
     }
   };
 
   useEffect(() => {
-    if (job.status === 'completed' && job.report) {
+    if ((job.status === 'completed' || job.status === 'saving') && job.report) {
       void triggerPersist(job);
       return;
     }
@@ -1040,7 +1156,7 @@ export function LiveAnalysisScreen({
 
     let active = true;
     let pollCount = 0;
-    const maxPolls = 180; // Bounded polling (~6 minutes max for large multi-batch PDFs)
+    const maxPolls = 240; // Bounded polling (~8 minutes max for large multi-batch 45+ page PDFs)
 
     const timer = setInterval(async () => {
       if (!active) return;
@@ -1059,7 +1175,9 @@ export function LiveAnalysisScreen({
           clearInterval(timer);
           void triggerPersist(fresh);
         } else if (
-          ['analysis_failed', 'validation_failed', 'upload_failed', 'cancelled'].includes(fresh.status)
+          ['analysis_failed', 'validation_failed', 'upload_failed', 'persistence_failed', 'cancelled'].includes(
+            fresh.status
+          )
         ) {
           clearInterval(timer);
         }
@@ -1076,12 +1194,12 @@ export function LiveAnalysisScreen({
   }, [job.jobId, job.status]);
 
   const currentStageIdx = STAGE_ORDER[job.status] ?? 0;
-  const litLights = Math.min(5, Math.max(1, Math.round((currentStageIdx / 6) * 5)));
+  const litLights = Math.min(5, Math.max(1, Math.round((currentStageIdx / 7) * 5)));
 
   const handleRetry = async () => {
     setPollError(null);
     setPersistError(null);
-    if (job.status === 'completed' && job.report) {
+    if ((job.status === 'completed' || job.status === 'persistence_failed') && job.report) {
       await triggerPersist(job);
       return;
     }
@@ -1155,10 +1273,35 @@ export function LiveAnalysisScreen({
           </div>
         )}
 
+        {/* Scoped 3D Sector Telemetry Scan while waiting on multi-page processing */}
+        {!isFailed && job.status !== 'completed' && (
+          <Suspense
+            fallback={
+              <div className="bg-[#081020] border border-[#1E3254] rounded-xl p-4">
+                <CircuitTrackTelemetrySvg className="w-full h-auto max-h-40 mx-auto" />
+              </div>
+            }
+          >
+            <LazyPitWall3DStage
+              mode="analyzing"
+              statusBadge="SECTOR EXTRACTION TELEMETRY"
+              subtitle="Live server-side evaluation in progress · Toggle 2D or pause anytime"
+              accentColor="#3B82F6"
+              heightClass="h-48 sm:h-52"
+            />
+          </Suspense>
+        )}
+
         {/* Stage Checklist */}
-        <ol className="space-y-3">
+        <ol className="space-y-2.5">
           {PIPELINE_STAGES.map((stage, idx) => {
-            const done = !isFailed && (currentStageIdx > idx || (stage.state === 'completed' && job.status === 'completed' && !persisting && !persistError));
+            const done =
+              !isFailed &&
+              (currentStageIdx > idx ||
+                (stage.state === 'completed' &&
+                  job.status === 'completed' &&
+                  !persisting &&
+                  !persistError));
             const active =
               !isFailed &&
               (currentStageIdx === idx || (stage.state === 'saving' && persisting));
@@ -1167,7 +1310,7 @@ export function LiveAnalysisScreen({
             return (
               <li
                 key={stage.state}
-                className={`flex items-center justify-between gap-3 px-4 py-3 rounded-lg border text-sm ${
+                className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg border text-sm ${
                   done
                     ? 'bg-[#081020] border-[#00A9A5]/40 text-[#E6EBF5]'
                     : active
@@ -1200,7 +1343,7 @@ export function LiveAnalysisScreen({
           <div role="alert" className="p-4 rounded-lg bg-red-500/15 border border-red-500/40 text-sm text-red-200 space-y-2">
             <div className="flex items-center gap-2 font-semibold">
               <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{job.error?.code || (persistError ? 'FIRESTORE_SAVE_ERROR' : 'CONNECTION_ISSUE')}</span>
+              <span>{job.error?.code || (persistError ? 'PERSISTENCE_FAILED' : 'CONNECTION_ISSUE')}</span>
             </div>
             <p className="text-xs leading-relaxed">
               {persistError || job.error?.message || pollError}
@@ -1211,6 +1354,7 @@ export function LiveAnalysisScreen({
         <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#1E3254]">
           <div className="text-xs font-mono-tabular text-[#64748B]">
             Job ID: {job.jobId}
+            {job.retryCount ? ` · Retries: ${job.retryCount}` : ''}
           </div>
 
           <div className="flex items-center gap-3">
@@ -1250,7 +1394,9 @@ export function LiveAnalysisScreen({
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-xs font-semibold"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    {persistError ? 'Retry Save to Firestore' : 'Retry Analysis Safely'}
+                    {persistError || job.status === 'persistence_failed'
+                      ? 'Retry Save to Firestore'
+                      : 'Retry Analysis Safely'}
                   </button>
                 )}
               </>

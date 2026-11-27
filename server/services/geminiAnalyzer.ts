@@ -1,7 +1,12 @@
 import fs from 'node:fs/promises';
 import { Type } from '@google/genai';
 import { z } from 'zod';
-import { getGeminiClient, PITWALL_CONFIG } from '../config/gemini';
+import {
+  getGeminiClient,
+  markModelUnavailableAndFallback,
+  PITWALL_CONFIG,
+  resolveRuntimeGeminiModel,
+} from '../config/gemini';
 import { logError, logInfo, logWarn } from '../utils/logger';
 import {
   reconcileExamReport,
@@ -13,7 +18,12 @@ import type {
   UploadedFileMeta,
   ValidatedExamReport,
 } from '../../shared/types';
-import { splitPdfFileIntoPageBatches } from './pdfProcessor';
+import {
+  extractPdfPageRangeFromFile,
+  inspectPdfPageCount,
+  planPdfPageBatches,
+  splitPdfFileIntoPageBatches,
+} from './pdfProcessor';
 import type { UploadSession } from './uploadManager';
 
 const MISTAKE_CATEGORIES: [MistakeCategory, ...MistakeCategory[]] = [
@@ -51,11 +61,14 @@ const BatchExtractionZodSchema = z.object({
     .array(
       z.object({
         questionNumber: z.string(),
+        subquestion: z.string().nullable().optional(),
         sectionName: z.string().nullable().optional(),
         topic: z.string().nullable().optional(),
         questionText: z.string().nullable().optional(),
         studentAnswer: z.string().nullable().optional(),
         expectedAnswer: z.string().nullable().optional(),
+        examinerAnnotation: z.string().nullable().optional(),
+        markingCriteria: z.string().nullable().optional(),
         awardedMarks: z.number().nullable().optional(),
         maximumMarks: z.number().nullable().optional(),
         marksSource: z.enum(['examiner_visible', 'student_manual_entry', 'ai_estimate', 'unknown']).optional(),
@@ -139,11 +152,14 @@ const GEMINI_RESPONSE_SCHEMA = {
         type: Type.OBJECT,
         properties: {
           questionNumber: { type: Type.STRING },
+          subquestion: { type: Type.STRING, nullable: true },
           sectionName: { type: Type.STRING, nullable: true },
           topic: { type: Type.STRING, nullable: true },
           questionText: { type: Type.STRING, nullable: true },
           studentAnswer: { type: Type.STRING, nullable: true },
           expectedAnswer: { type: Type.STRING, nullable: true },
+          examinerAnnotation: { type: Type.STRING, nullable: true },
+          markingCriteria: { type: Type.STRING, nullable: true },
           awardedMarks: { type: Type.NUMBER, nullable: true },
           maximumMarks: { type: Type.NUMBER, nullable: true },
           marksSource: {
@@ -232,11 +248,11 @@ const SYSTEM_INSTRUCTION = `You are Pit Wall's evidence-based examination evalua
 You are an analysis assistant, NOT the official examiner of record.
 
 STRICT NON-NEGOTIABLE RULES:
-1. NEVER invent questions, student answers, examiner marks, marking schemes, page numbers, or teacher annotations not genuinely visible in the provided document pages.
+1. NEVER invent questions, subquestions, student answers, examiner marks, marking schemes, page numbers, or teacher red-pen annotations not genuinely visible in the provided document pages.
 2. NEVER coerce unknown or unreadable marks to 0. If a mark is missing, cut off, or illegible, output null for awardedMarks/marksObtained and set marksSource="unknown" and needsConfirmation=true.
 3. NEVER infer unanswered questions from missing or incomplete pages. Only classify a question as "unanswered_question" when the paper explicitly shows a blank answer space or teacher mark like "Not attempted" / "0 (blank)".
 4. NEVER infer time-management issues unless explicit timing data is provided.
-5. Distinguish observed examiner marks ("examiner_visible") from model estimates ("ai_estimate") and unknown values ("unknown"). Only cite an official marking scheme if one was actually attached.
+5. Distinguish observed examiner marks ("examiner_visible") from model estimates ("ai_estimate") and unknown values ("unknown"). Record visible red-pen teacher annotations, ticks, crosses, or margin notes in examinerAnnotation, and official rubric criteria (when a marking scheme is attached) in markingCriteria.
 6. Every mistake MUST cite concrete evidence from the page (quote/observation + exact Page X reference), set evidenceType ("observed" | "inferred" | "unknown"), confidence ("high" | "medium" | "low"), needsConfirmation, and a clear suggestedCorrection. Provide marksLost ONLY when directly supported by evidence; otherwise null.
 7. Generate 3 to 5 prioritised Pit-Stop Strategies grounded strictly in the observed mistakes, each with a measurable practiceActivity and expectedOutcome.
 8. Keep the radioDebrief supportive, clear, academic, and free of shaming. If preferredLanguage is "hi", write radioDebrief.summary in clear Hinglish/Hindi (Devanagari or natural Hindi) while keeping structured academic terms crisp; otherwise use clear English.
@@ -250,6 +266,14 @@ export function classifyGeminiError(err: unknown): {
   const raw = err instanceof Error ? err.message : String(err);
   const lower = raw.toLowerCase();
 
+  if (lower.includes('gemini_key_missing') || lower.includes('not configured on the server')) {
+    return {
+      code: 'GEMINI_KEY_MISSING',
+      message:
+        'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in AI Studio Settings > Secrets or .env.local.',
+      recoverable: true,
+    };
+  }
   if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
     return {
       code: 'GEMINI_QUOTA_EXHAUSTED',
@@ -269,8 +293,8 @@ export function classifyGeminiError(err: unknown): {
   if (lower.includes('404') || lower.includes('not_found')) {
     return {
       code: 'GEMINI_MODEL_UNAVAILABLE',
-      message: `Configured Gemini model (${PITWALL_CONFIG.geminiModel}) is currently unavailable. Check server model configuration.`,
-      recoverable: false,
+      message: `Configured Gemini model (${PITWALL_CONFIG.geminiModel}) was unavailable on this project.`,
+      recoverable: true,
     };
   }
   if (lower.includes('timeout') || lower.includes('503') || lower.includes('500') || lower.includes('fetch')) {
@@ -291,15 +315,16 @@ async function callGeminiWithRetry(params: {
   requestId: string;
   jobId: string;
   parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
-}): Promise<z.infer<typeof BatchExtractionZodSchema>> {
+}): Promise<{ data: z.infer<typeof BatchExtractionZodSchema>; modelUsed: string }> {
   const ai = getGeminiClient();
   let lastError: unknown = null;
 
-  for (let attempt = 0; attempt <= PITWALL_CONFIG.maxGeminiRetries; attempt += 1) {
+  for (let attempt = 0; attempt <= PITWALL_CONFIG.maxGeminiRetries + 1; attempt += 1) {
+    const activeModel = PITWALL_CONFIG.geminiModel;
     const start = Date.now();
     try {
       const response = await ai.models.generateContent({
-        model: PITWALL_CONFIG.geminiModel,
+        model: activeModel,
         contents: { parts: params.parts },
         config: {
           systemInstruction: SYSTEM_INSTRUCTION,
@@ -320,11 +345,11 @@ async function callGeminiWithRetry(params: {
         requestId: params.requestId,
         jobId: params.jobId,
         operation: 'gemini.generateContent',
-        modelId: PITWALL_CONFIG.geminiModel,
+        modelId: activeModel,
         durationMs: Date.now() - start,
         detail: `Extracted ${validated.questions.length} questions, ${validated.mistakes.length} mistakes`,
       });
-      return validated;
+      return { data: validated, modelUsed: activeModel };
     } catch (err) {
       lastError = err;
       const classified = classifyGeminiError(err);
@@ -332,11 +357,20 @@ async function callGeminiWithRetry(params: {
         requestId: params.requestId,
         jobId: params.jobId,
         operation: 'gemini.generateContent.retry',
-        modelId: PITWALL_CONFIG.geminiModel,
+        modelId: activeModel,
         durationMs: Date.now() - start,
         errorCode: classified.code,
         detail: `Attempt ${attempt + 1} failed: ${classified.message}`,
       });
+
+      // Automatic model fallback if the requested model is unavailable on this API key/project
+      if (classified.code === 'GEMINI_MODEL_UNAVAILABLE') {
+        const nextModel = markModelUnavailableAndFallback(activeModel);
+        if (nextModel) {
+          continue;
+        }
+        throw Object.assign(new Error(classified.message), { ...classified, recoverable: false });
+      }
 
       if (!classified.recoverable || classified.code === 'GEMINI_QUOTA_EXHAUSTED') {
         throw Object.assign(new Error(classified.message), classified);
@@ -351,17 +385,18 @@ async function callGeminiWithRetry(params: {
   throw Object.assign(new Error(finalErr.message), finalErr);
 }
 
-interface BatchWorkItem {
+interface LazyBatchDescriptor {
   label: string;
   startPage: number;
   endPage: number;
   totalPages: number;
-  parts: Array<{ inlineData: { mimeType: string; data: string } }>;
+  loadParts: () => Promise<Array<{ inlineData: { mimeType: string; data: string } }>>;
 }
 
 /**
  * Executes the complete multi-batch Gemini multimodal analysis over real uploaded PDFs and images,
- * preserving exact original page ordering and deterministic server-side reconciliation.
+ * loading each batch on-demand from disk (never buffering all batches as simultaneous base64 strings),
+ * preserving exact original 1-based page ordering, and enforcing deterministic server-side reconciliation.
  */
 export async function analyzeUploadedExamDocuments(params: {
   requestId: string;
@@ -401,23 +436,34 @@ export async function analyzeUploadedExamDocuments(params: {
     });
   }
 
-  // Build ordered batches for answer sheet pages (supports arbitrary page counts without truncation)
-  const answerBatches: BatchWorkItem[] = [];
+  // Verify best accessible Gemini model before batch execution
+  await resolveRuntimeGeminiModel();
+
+  // Plan ordered batches lazily without loading whole documents as base64 in memory upfront
+  const answerBatches: LazyBatchDescriptor[] = [];
   let runningPageCursor = 1;
-  const pendingImageGroup: Array<{ mimeType: string; data: string; startPage: number }> = [];
+  const pendingImageGroup: Array<{ filePath: string; mimeType: string; pageNumber: number }> = [];
 
   const flushImageGroup = () => {
     if (pendingImageGroup.length === 0) return;
-    const startPage = pendingImageGroup[0].startPage;
-    const endPage = pendingImageGroup[pendingImageGroup.length - 1].startPage;
+    const groupSnapshot = [...pendingImageGroup];
+    const startPage = groupSnapshot[0].pageNumber;
+    const endPage = groupSnapshot[groupSnapshot.length - 1].pageNumber;
     answerBatches.push({
       label: `Answer Sheet Pages ${startPage}–${endPage}`,
       startPage,
       endPage,
-      totalPages: 0, // populated once total pages known
-      parts: pendingImageGroup.map((img) => ({
-        inlineData: { mimeType: img.mimeType, data: img.data },
-      })),
+      totalPages: 0,
+      loadParts: async () => {
+        const parts: Array<{ inlineData: { mimeType: string; data: string } }> = [];
+        for (const item of groupSnapshot) {
+          const bytes = await fs.readFile(item.filePath);
+          parts.push({
+            inlineData: { mimeType: item.mimeType, data: bytes.toString('base64') },
+          });
+        }
+        return parts;
+      },
     });
     pendingImageGroup.length = 0;
   };
@@ -426,36 +472,42 @@ export async function analyzeUploadedExamDocuments(params: {
     const mime = sheet.detectedMimeType || sheet.declaredMimeType;
     if (mime === 'application/pdf') {
       flushImageGroup();
-      const pdfBatches = await splitPdfFileIntoPageBatches({
-        filePath: sheet.filePath,
-        role: 'answer_sheet',
-        fileName: sheet.fileName,
-      });
-      for (const pb of pdfBatches) {
+      const docPages = sheet.pageCount > 0 ? sheet.pageCount : await inspectPdfPageCount(sheet.filePath);
+      const batchPlan = planPdfPageBatches(docPages, PITWALL_CONFIG.pdfBatchPages);
+      for (const pb of batchPlan) {
         const globalStart = runningPageCursor + pb.startPage - 1;
         const globalEnd = runningPageCursor + pb.endPage - 1;
+        const filePath = sheet.filePath;
+        const localStart = pb.startPage;
+        const localEnd = pb.endPage;
         answerBatches.push({
           label: `${sheet.fileName} (Pages ${globalStart}–${globalEnd})`,
           startPage: globalStart,
           endPage: globalEnd,
           totalPages: 0,
-          parts: [
-            {
-              inlineData: {
-                mimeType: 'application/pdf',
-                data: Buffer.from(pb.bytes).toString('base64'),
+          loadParts: async () => {
+            const sliceBytes = await extractPdfPageRangeFromFile({
+              filePath,
+              startPage: localStart,
+              endPage: localEnd,
+            });
+            return [
+              {
+                inlineData: {
+                  mimeType: 'application/pdf',
+                  data: Buffer.from(sliceBytes).toString('base64'),
+                },
               },
-            },
-          ],
+            ];
+          },
         });
       }
-      runningPageCursor += pdfBatches[0]?.totalDocumentPages ?? sheet.pageCount;
+      runningPageCursor += docPages;
     } else {
-      const imgBytes = await fs.readFile(sheet.filePath);
       pendingImageGroup.push({
+        filePath: sheet.filePath,
         mimeType: mime,
-        data: imgBytes.toString('base64'),
-        startPage: runningPageCursor,
+        pageNumber: runningPageCursor,
       });
       runningPageCursor += 1;
       if (pendingImageGroup.length >= PITWALL_CONFIG.imageBatchCount) {
@@ -470,7 +522,18 @@ export async function analyzeUploadedExamDocuments(params: {
     b.totalPages = totalAnswerPages;
   }
 
-  // Load optional reference docs (question paper & marking scheme) in bounded batches
+  const mergedCandidate: RawCandidateAnalysis = {
+    observedTotalMarksObtained: null,
+    observedMarksSource: 'unknown',
+    sections: [],
+    questions: [],
+    mistakes: [],
+    strategies: [],
+    limitations: [],
+    keyInsight: null,
+  };
+
+  // Load optional reference docs (question paper & marking scheme) in bounded batches with explicit disclosure
   const referenceParts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
   const loadReferenceDocs = async (docs: UploadSession[], roleLabel: string) => {
     for (const doc of docs) {
@@ -482,8 +545,9 @@ export async function analyzeUploadedExamDocuments(params: {
           fileName: doc.fileName,
           pagesPerBatch: 12,
         });
-        // Attach up to first 24 pages of optional reference doc per prompt to stay within payload ceilings, and disclose if larger
-        const attached = refBatches.slice(0, 2);
+        // Attach up to 36 pages (3 batches of 12) of optional reference doc per prompt and explicitly disclose if truncated
+        const maxRefBatches = 3;
+        const attached = refBatches.slice(0, maxRefBatches);
         for (const rb of attached) {
           referenceParts.push({
             text: `Optional ${roleLabel}: ${doc.fileName} (Pages ${rb.startPage}–${rb.endPage} of ${rb.totalDocumentPages})`,
@@ -494,6 +558,12 @@ export async function analyzeUploadedExamDocuments(params: {
               data: Buffer.from(rb.bytes).toString('base64'),
             },
           });
+        }
+        if (refBatches.length > maxRefBatches) {
+          const lastIncludedPage = attached[attached.length - 1]?.endPage ?? 36;
+          mergedCandidate.limitations!.push(
+            `Optional ${roleLabel} "${doc.fileName}" has ${doc.pageCount} pages; Pages 1–${lastIncludedPage} were attached inline to remain within per-request payload limits.`
+          );
         }
       } else {
         const bytes = await fs.readFile(doc.filePath);
@@ -508,17 +578,6 @@ export async function analyzeUploadedExamDocuments(params: {
   await loadReferenceDocs(questionPapers, 'Question Paper');
   await loadReferenceDocs(markingSchemes, 'Official Marking Scheme');
 
-  const mergedCandidate: RawCandidateAnalysis = {
-    observedTotalMarksObtained: null,
-    observedMarksSource: 'unknown',
-    sections: [],
-    questions: [],
-    mistakes: [],
-    strategies: [],
-    limitations: [],
-    keyInsight: null,
-  };
-
   if (questionPapers.length === 0) {
     mergedCandidate.limitations!.push(
       'No separate question paper was uploaded; question mapping is based solely on markings visible in the answer sheet.'
@@ -531,6 +590,8 @@ export async function analyzeUploadedExamDocuments(params: {
   }
 
   let pagesProcessed = 0;
+  let lastModelUsed = PITWALL_CONFIG.geminiModel;
+
   for (let i = 0; i < answerBatches.length; i += 1) {
     if (isCancelled()) {
       throw Object.assign(new Error('Analysis cancelled by user.'), {
@@ -547,6 +608,9 @@ export async function analyzeUploadedExamDocuments(params: {
       batchesCompleted: i,
       stageLabel: `Analysing ${batch.label} (Batch ${i + 1} of ${answerBatches.length})`,
     });
+
+    // Materialize ONLY the current batch's bytes so RAM stays bounded across 45+ page documents
+    const batchMediaParts = await batch.loadParts();
 
     const promptText = [
       `Exam Context:`,
@@ -567,17 +631,18 @@ export async function analyzeUploadedExamDocuments(params: {
       }`,
       ``,
       `Current Answer Sheet Batch: Batch ${i + 1} of ${answerBatches.length}, covering original Pages ${batch.startPage} to ${batch.endPage} out of ${batch.totalPages} total answer-sheet pages.`,
-      `IMPORTANT: Cite original page numbers strictly within Page ${batch.startPage} to Page ${batch.endPage}. Extract all visible questions, answers, examiner ticks/marks/annotations, section totals, and evidenced mistakes present in these pages. Do not guess pages outside this range.`,
+      `IMPORTANT: Cite original page numbers strictly within Page ${batch.startPage} to Page ${batch.endPage}. Extract all visible questions, subquestions, student answers, red-pen examiner ticks/marks/annotations, section totals, and evidenced mistakes present in these pages. Do not guess pages outside this range.`,
       answerBatches.length === 1
         ? `Because this is the complete paper, also provide 3–5 prioritised Pit-Stop Strategies, a concise keyInsight, and the radioDebrief.`
         : `Also note any visible cover-page total score if shown in these pages, and candidate strategies for mistakes found in this batch.`,
     ].join('\n');
 
-    const batchResult = await callGeminiWithRetry({
+    const { data: batchResult, modelUsed } = await callGeminiWithRetry({
       requestId,
       jobId,
-      parts: [{ text: promptText }, ...referenceParts, ...batch.parts],
+      parts: [{ text: promptText }, ...referenceParts, ...batchMediaParts],
     });
+    lastModelUsed = modelUsed;
 
     // Merge deterministically preserving page order
     if (
@@ -625,6 +690,14 @@ export async function analyzeUploadedExamDocuments(params: {
     });
   }
 
+  // Verify every single page was processed (never claim full analysis if incomplete)
+  if (pagesProcessed !== totalAnswerPages) {
+    throw Object.assign(
+      new Error(`Incomplete batch coverage: processed ${pagesProcessed} of ${totalAnswerPages} pages.`),
+      { code: 'INCOMPLETE_BATCH_COVERAGE', recoverable: true }
+    );
+  }
+
   // If multi-batch document produced scattered strategies, consolidate into 3-5 clean prioritised strategies
   if (answerBatches.length > 1 && mergedCandidate.mistakes!.length > 0) {
     try {
@@ -647,11 +720,12 @@ export async function analyzeUploadedExamDocuments(params: {
         ),
       ].join('\n');
 
-      const consolidated = await callGeminiWithRetry({
+      const { data: consolidated, modelUsed } = await callGeminiWithRetry({
         requestId,
         jobId,
         parts: [{ text: synthesisPrompt }],
       });
+      lastModelUsed = modelUsed;
 
       if (consolidated.strategies.length > 0) {
         mergedCandidate.strategies = consolidated.strategies;
@@ -667,10 +741,9 @@ export async function analyzeUploadedExamDocuments(params: {
         requestId,
         jobId,
         operation: 'gemini.consolidate.fallback',
-        modelId: PITWALL_CONFIG.geminiModel,
+        modelId: lastModelUsed,
         detail: err instanceof Error ? err.message : String(err),
       });
-      // Non-fatal: keep batch strategies
     }
   }
 
@@ -704,7 +777,7 @@ export async function analyzeUploadedExamDocuments(params: {
     idempotencyKey,
     inputMode: 'upload',
     analysisVersion: PITWALL_CONFIG.analysisVersion,
-    modelId: PITWALL_CONFIG.geminiModel,
+    modelId: lastModelUsed,
     examMetadata,
     candidate: mergedCandidate,
     fileMetadata: allFiles,

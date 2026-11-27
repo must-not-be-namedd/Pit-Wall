@@ -20,11 +20,15 @@ import type {
   ExamMistakeRecord,
   HydratedExamAttempt,
   MarksSource,
+  SavedExamAttempt,
+  UserProfile,
 } from '../../shared/types';
+import { EngineersRadioChat } from '../components/EngineersRadioChat';
 import { ScoreRingSvg } from '../components/MotorsportMotifs';
+import { useSound } from '../context/SoundContext';
 import { isSpeechSupported, speakRadioDebrief, stopRadioDebrief } from '../lib/radioAudio';
 
-export type DebriefTab = 'overview' | 'mistakes' | 'strategy';
+export type DebriefTab = 'overview' | 'mistakes' | 'strategy' | 'radio';
 
 const MARKS_SOURCE_LABELS: Record<MarksSource, string> = {
   examiner_visible: 'Examiner-Visible Marks',
@@ -61,7 +65,7 @@ function DebriefTabBar({
       <div
         role="tablist"
         aria-label="Debrief sections"
-        className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#0E1A30] border border-[#1E3254]"
+        className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0E1A30] border border-[#1E3254]"
       >
         <button
           type="button"
@@ -96,37 +100,55 @@ function DebriefTabBar({
         >
           Pit-Stop Strategy ({strategiesCount})
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'radio'}
+          onClick={() => onChangeTab('radio')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+            activeTab === 'radio'
+              ? 'bg-[#2D68BA] text-white'
+              : 'text-[#22D3EE] hover:text-white'
+          }`}
+        >
+          <Radio className="w-3.5 h-3.5" />
+          Engineer’s Radio
+        </button>
       </div>
     </div>
   );
 }
 
 // =============================================================================
-// Screen 9: Performance Overview (+ Engineer's Radio)
+// Screen 9: Performance Overview
 // Screen 10: Mistake Analysis
-// Screen 11: Pit-Stop Strategy
+// Screen 11: Pit-Stop Strategy & Live Engineer's Radio AI Chatbot
 // =============================================================================
 export function DebriefWorkspace({
   attempt,
+  recentAttempts,
+  userUid,
+  profile,
   activeTab,
-  soundEnabled,
   onChangeTab,
   onToggleStrategy,
   onConfirmMistake,
   onBackToHistory,
 }: {
   attempt: HydratedExamAttempt;
+  recentAttempts: SavedExamAttempt[];
+  userUid: string;
+  profile: UserProfile | null;
   activeTab: DebriefTab;
-  soundEnabled: boolean;
   onChangeTab: (tab: DebriefTab) => void;
   onToggleStrategy: (strategyId: string, completed: boolean) => Promise<void>;
   onConfirmMistake: (mistakeId: string) => Promise<void>;
   onBackToHistory: () => void;
 }) {
+  const { soundEnabled, volume, playCue } = useSound();
   const summary = ensureAttemptSummary(attempt);
   const [speaking, setSpeaking] = useState(false);
 
-  // Clean up audio on unmount
   useEffect(() => {
     return () => stopRadioDebrief();
   }, []);
@@ -142,6 +164,7 @@ export function DebriefWorkspace({
       text,
       language: attempt.radioDebrief?.language || 'en',
       soundEnabled,
+      volume,
       onEnd: () => setSpeaking(false),
     });
     if (started) setSpeaking(true);
@@ -151,7 +174,10 @@ export function DebriefWorkspace({
     <div className="space-y-6">
       <DebriefTabBar
         activeTab={activeTab}
-        onChangeTab={onChangeTab}
+        onChangeTab={(nextTab) => {
+          playCue('transition');
+          onChangeTab(nextTab);
+        }}
         mistakesCount={attempt.mistakes.length}
         strategiesCount={attempt.strategies.length}
         onBackToHistory={onBackToHistory}
@@ -195,14 +221,65 @@ export function DebriefWorkspace({
         <MistakeAnalysisView
           attempt={attempt}
           onConfirmMistake={onConfirmMistake}
+          onOpenRadio={() => onChangeTab('radio')}
         />
       )}
 
       {activeTab === 'strategy' && (
         <PitStopStrategyView
           attempt={attempt}
-          onToggleStrategy={onToggleStrategy}
+          onToggleStrategy={async (id, completed) => {
+            await onToggleStrategy(id, completed);
+            if (completed) {
+              playCue('confirm');
+            }
+          }}
+          onOpenRadio={() => onChangeTab('radio')}
         />
+      )}
+
+      {activeTab === 'radio' && (
+        <div className="space-y-6">
+          {attempt.radioDebrief && (
+            <section className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Radio className="w-4 h-4 text-[#F9C846]" />
+                  <span className="font-display text-xs font-semibold tracking-wider text-white">
+                    POST-RACE SUMMARY BRIEFING ({attempt.radioDebrief.language === 'hi' ? 'HINDI' : 'ENGLISH'})
+                  </span>
+                </div>
+                {isSpeechSupported() && (
+                  <button
+                    type="button"
+                    onClick={handleToggleRadioAudio}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#12213C] hover:bg-[#193058] border border-[#1E3254] text-xs font-semibold text-white transition-colors"
+                  >
+                    {speaking ? (
+                      <>
+                        <Square className="w-3.5 h-3.5 text-[#F9C846]" />
+                        Stop Briefing Audio
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-3.5 h-3.5 text-[#22D3EE]" />
+                        Play Summary Audio
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+              <p className="text-sm text-[#CBD5E1] leading-relaxed">{attempt.radioDebrief.summary}</p>
+            </section>
+          )}
+
+          <EngineersRadioChat
+            userUid={userUid}
+            profile={profile}
+            activeAttempt={attempt}
+            recentAttempts={recentAttempts}
+          />
+        </div>
       )}
     </div>
   );
@@ -223,7 +300,6 @@ function PerformanceOverviewView({
 
   return (
     <div className="space-y-6">
-      {/* Top Telemetry Score Row (Matches Reference Screen 09) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-7 bg-[#0E1A30] border border-[#1E3254] rounded-xl p-6 flex flex-col sm:flex-row items-center gap-8">
           <ScoreRingSvg
@@ -286,20 +362,28 @@ function PerformanceOverviewView({
               {summary.keyInsight}
             </p>
           </div>
-          <div className="flex flex-wrap gap-3 pt-3 border-t border-[#1E3254]">
+          <div className="flex flex-wrap gap-2.5 pt-3 border-t border-[#1E3254]">
             <button
               type="button"
               onClick={() => onChangeTab('mistakes')}
-              className="px-3.5 py-2 rounded-lg bg-[#12213C] hover:bg-[#193058] border border-[#1E3254] text-xs font-semibold text-white transition-colors"
+              className="px-3 py-2 rounded-lg bg-[#12213C] hover:bg-[#193058] border border-[#1E3254] text-xs font-semibold text-white transition-colors"
             >
               Inspect Mistakes
             </button>
             <button
               type="button"
               onClick={() => onChangeTab('strategy')}
-              className="px-3.5 py-2 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-xs font-semibold text-white transition-colors"
+              className="px-3 py-2 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-xs font-semibold text-white transition-colors"
             >
-              Open Pit-Stop Plan
+              Pit-Stop Plan
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeTab('radio')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#081020] hover:bg-[#12213C] border border-[#22D3EE]/50 text-xs font-semibold text-[#22D3EE] transition-colors"
+            >
+              <Radio className="w-3.5 h-3.5" />
+              Ask Engineer’s Radio
             </button>
           </div>
         </div>
@@ -344,7 +428,7 @@ function PerformanceOverviewView({
                   </div>
                   <div className="w-full h-2 rounded-full bg-[#081020] overflow-hidden">
                     <div
-                      className={`h-full rounded-full ${
+                      className={`h-full rounded-full transition-all duration-500 ${
                         sec.percentage === null
                           ? 'bg-[#475569]'
                           : pct >= 80
@@ -363,7 +447,7 @@ function PerformanceOverviewView({
         )}
       </section>
 
-      {/* Engineer's Radio Supportive Debrief (Blueprint Screen 11 integrated cleanly) */}
+      {/* Engineer's Radio Summary Card + CTA to Interactive Chatbot */}
       {attempt.radioDebrief && (
         <section className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -372,29 +456,39 @@ function PerformanceOverviewView({
               <div>
                 <h3 className="font-display text-base font-semibold text-white">Engineer’s Radio</h3>
                 <p className="text-xs text-[#94A3B8]">
-                  Supportive post-exam debrief ({attempt.radioDebrief.language === 'hi' ? 'Hindi' : 'English'})
+                  Supportive post-exam debrief ({attempt.radioDebrief.language === 'hi' ? 'Hindi' : 'English'}) + live interactive Q&A
                 </p>
               </div>
             </div>
-            {isSpeechSupported() && (
+            <div className="flex flex-wrap items-center gap-2">
+              {isSpeechSupported() && (
+                <button
+                  type="button"
+                  onClick={onToggleRadioAudio}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#12213C] hover:bg-[#193058] border border-[#1E3254] text-xs font-semibold text-white transition-colors"
+                >
+                  {speaking ? (
+                    <>
+                      <Square className="w-3.5 h-3.5 text-[#F9C846]" />
+                      Stop Audio
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5 text-[#22D3EE]" />
+                      Play Radio Debrief
+                    </>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={onToggleRadioAudio}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#12213C] hover:bg-[#193058] border border-[#1E3254] text-xs font-semibold text-white transition-colors"
+                onClick={() => onChangeTab('radio')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-xs font-semibold text-white transition-colors"
               >
-                {speaking ? (
-                  <>
-                    <Square className="w-3.5 h-3.5 text-[#F9C846]" />
-                    Stop Audio
-                  </>
-                ) : (
-                  <>
-                    <Volume2 className="w-3.5 h-3.5 text-[#22D3EE]" />
-                    Play Radio Debrief
-                  </>
-                )}
+                <Radio className="w-3.5 h-3.5" />
+                Open Live Radio Chat
               </button>
-            )}
+            </div>
           </div>
 
           <p className="text-sm text-[#E6EBF5] leading-relaxed">{attempt.radioDebrief.summary}</p>
@@ -450,13 +544,22 @@ function PerformanceOverviewView({
 type MistakeFilterGroup = 'all' | 'conceptual' | 'calculation' | 'presentation' | 'other';
 
 function mapMistakeToGroup(m: ExamMistakeRecord): MistakeFilterGroup {
-  if (m.category === 'conceptual_misunderstanding' || m.category === 'incorrect_formula' || m.category === 'incorrect_interpretation') {
+  if (
+    m.category === 'conceptual_misunderstanding' ||
+    m.category === 'incorrect_formula' ||
+    m.category === 'incorrect_interpretation'
+  ) {
     return 'conceptual';
   }
   if (m.category === 'calculation_error' || m.category === 'incorrect_unit') {
     return 'calculation';
   }
-  if (m.category === 'presentation_working_step' || m.category === 'diagram_labelling_issue' || m.category === 'incomplete_explanation' || m.category === 'missing_key_point') {
+  if (
+    m.category === 'presentation_working_step' ||
+    m.category === 'diagram_labelling_issue' ||
+    m.category === 'incomplete_explanation' ||
+    m.category === 'missing_key_point'
+  ) {
     return 'presentation';
   }
   return 'other';
@@ -465,9 +568,11 @@ function mapMistakeToGroup(m: ExamMistakeRecord): MistakeFilterGroup {
 function MistakeAnalysisView({
   attempt,
   onConfirmMistake,
+  onOpenRadio,
 }: {
   attempt: HydratedExamAttempt;
   onConfirmMistake: (mistakeId: string) => Promise<void>;
+  onOpenRadio: () => void;
 }) {
   const [filter, setFilter] = useState<MistakeFilterGroup>('all');
   const [expandedId, setExpandedId] = useState<string | null>(attempt.mistakes[0]?.mistakeId ?? null);
@@ -486,7 +591,6 @@ function MistakeAnalysisView({
 
   return (
     <div className="space-y-6">
-      {/* Filter Controls (Matches Reference Screen 10) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-[#0E1A30] border border-[#1E3254]">
           {(
@@ -511,16 +615,20 @@ function MistakeAnalysisView({
           ))}
         </div>
 
-        {attempt.questions.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setShowQuestions((s) => !s)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#1E3254] text-xs font-medium text-[#E6EBF5]"
-          >
-            <BookOpen className="w-3.5 h-3.5 text-[#22D3EE]" />
-            {showQuestions ? 'Hide Extracted Questions' : `View All Extracted Questions (${attempt.questions.length})`}
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {attempt.questions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowQuestions((s) => !s)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#1E3254] text-xs font-medium text-[#E6EBF5]"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[#22D3EE]" />
+              {showQuestions
+                ? 'Hide Extracted Questions'
+                : `View All Extracted Questions (${attempt.questions.length})`}
+            </button>
+          )}
+        </div>
       </div>
 
       {filtered.length === 0 ? (
@@ -608,11 +716,17 @@ function MistakeAnalysisView({
                       </div>
                       <p className="text-sm text-[#CBD5E1] leading-relaxed">{m.suggestedCorrection}</p>
                     </div>
-                    {m.needsConfirmation && (
-                      <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#1E3254]">
-                        <span className="text-xs text-[#F9C846]">
-                          Handwriting, mark, or interpretation was flagged as uncertain. Confirm once you check your paper.
-                        </span>
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#1E3254]">
+                      <button
+                        type="button"
+                        onClick={onOpenRadio}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#1E3254] text-xs font-semibold text-[#22D3EE]"
+                      >
+                        <Radio className="w-3.5 h-3.5" />
+                        Ask Engineer’s Radio for Step-by-Step Walkthrough
+                      </button>
+
+                      {m.needsConfirmation && (
                         <button
                           type="button"
                           onClick={() => void onConfirmMistake(m.mistakeId)}
@@ -621,8 +735,8 @@ function MistakeAnalysisView({
                           <ShieldCheck className="w-3.5 h-3.5" />
                           Mark Confirmed
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -631,7 +745,7 @@ function MistakeAnalysisView({
         </div>
       )}
 
-      {/* Extracted Questions Table (On-Demand Detail) */}
+      {/* Extracted Questions Table (On-Demand Detail including Red-Pen Annotations & Scheme Criteria) */}
       {showQuestions && attempt.questions.length > 0 && (
         <section className="bg-[#0E1A30] border border-[#1E3254] rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[#1E3254] text-sm font-display font-semibold text-white">
@@ -643,20 +757,38 @@ function MistakeAnalysisView({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-display font-semibold text-white">
                     {q.questionNumber}
-                    {q.topic && <span className="font-sans font-normal text-[#94A3B8] ml-2">· {q.topic}</span>}
+                    {q.subquestion ? ` (${q.subquestion})` : ''}
+                    {q.topic && (
+                      <span className="font-sans font-normal text-[#94A3B8] ml-2">· {q.topic}</span>
+                    )}
                   </div>
                   <div className="font-mono-tabular text-[#22D3EE]">
                     {q.awardedMarks !== null ? q.awardedMarks : 'Unknown'} / {q.maximumMarks ?? '?'} ({q.marksSource})
                   </div>
                 </div>
+                {q.questionText && (
+                  <p className="text-[#94A3B8]">
+                    <span className="text-[#E6EBF5]">Question:</span> {q.questionText}
+                  </p>
+                )}
                 {q.studentAnswer && (
                   <p className="text-[#CBD5E1]">
                     <span className="text-[#94A3B8]">Student answer:</span> {q.studentAnswer}
                   </p>
                 )}
+                {q.examinerAnnotation && (
+                  <p className="text-[#F9C846]">
+                    <span className="font-semibold">Examiner annotation:</span> {q.examinerAnnotation}
+                  </p>
+                )}
                 {q.expectedAnswer && (
                   <p className="text-[#94A3B8]">
                     <span className="text-[#00A9A5]">Expected:</span> {q.expectedAnswer}
+                  </p>
+                )}
+                {q.markingCriteria && (
+                  <p className="text-[#94A3B8]">
+                    <span className="text-[#3B82F6]">Scheme criteria:</span> {q.markingCriteria}
                   </p>
                 )}
                 {q.evidenceReferences.length > 0 && (
@@ -679,9 +811,11 @@ function MistakeAnalysisView({
 function PitStopStrategyView({
   attempt,
   onToggleStrategy,
+  onOpenRadio,
 }: {
   attempt: HydratedExamAttempt;
   onToggleStrategy: (strategyId: string, completed: boolean) => Promise<void>;
+  onOpenRadio: () => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const completedCount = attempt.strategies.filter((s) => s.completed).length;
@@ -698,8 +832,18 @@ function PitStopStrategyView({
             </p>
           </div>
         </div>
-        <div className="font-mono-tabular text-xs text-[#22D3EE]">
-          {completedCount} / {attempt.strategies.length} completed
+        <div className="flex items-center gap-3">
+          <span className="font-mono-tabular text-xs text-[#22D3EE]">
+            {completedCount} / {attempt.strategies.length} completed
+          </span>
+          <button
+            type="button"
+            onClick={onOpenRadio}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#081020] hover:bg-[#12213C] border border-[#1E3254] text-xs font-semibold text-[#22D3EE]"
+          >
+            <Radio className="w-3.5 h-3.5" />
+            Practice with Engineer’s Radio
+          </button>
         </div>
       </div>
 

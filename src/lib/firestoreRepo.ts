@@ -224,13 +224,14 @@ export async function saveValidatedExamReport(
   };
 
   try {
-    // Batch 1: Parent attempt + sections + strategies (guaranteed < 450 ops)
-    const batch = writeBatch(db);
-    batch.set(attemptRef, attemptDocPayload);
+    // Commit parent attempt + sections + strategies first (well below Firestore 500-write batch cap),
+    // then commit questions and mistakes in bounded chunks so 45+ page papers never overflow a single batch!
+    const primaryBatch = writeBatch(db);
+    primaryBatch.set(attemptRef, attemptDocPayload);
 
     for (const sec of report.sections.slice(0, 50)) {
       const secRef = doc(db, 'users', uid, 'examAttempts', report.attemptId, 'sections', sec.sectionId);
-      batch.set(secRef, {
+      primaryBatch.set(secRef, {
         sectionId: sec.sectionId,
         ownerUid: uid,
         attemptId: report.attemptId,
@@ -246,52 +247,9 @@ export async function saveValidatedExamReport(
       });
     }
 
-    for (const qItem of report.questions.slice(0, 150)) {
-      const qRef = doc(db, 'users', uid, 'examAttempts', report.attemptId, 'questions', qItem.questionId);
-      batch.set(qRef, {
-        questionId: qItem.questionId,
-        ownerUid: uid,
-        attemptId: report.attemptId,
-        questionNumber: clampString(qItem.questionNumber, 40),
-        sectionId: qItem.sectionId ? clampString(qItem.sectionId, 128) : null,
-        topic: qItem.topic ? clampString(qItem.topic, 120) : null,
-        questionText: qItem.questionText ? clampString(qItem.questionText, 1000) : null,
-        studentAnswer: qItem.studentAnswer ? clampString(qItem.studentAnswer, 1500) : null,
-        expectedAnswer: qItem.expectedAnswer ? clampString(qItem.expectedAnswer, 1500) : null,
-        awardedMarks: qItem.awardedMarks,
-        maximumMarks: qItem.maximumMarks,
-        marksSource: qItem.marksSource,
-        extractionConfidence: qItem.extractionConfidence,
-        evidenceReferences: (qItem.evidenceReferences || []).slice(0, 15),
-        needsConfirmation: Boolean(qItem.needsConfirmation),
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    for (const m of report.mistakes.slice(0, 80)) {
-      const mRef = doc(db, 'users', uid, 'examAttempts', report.attemptId, 'mistakes', m.mistakeId);
-      batch.set(mRef, {
-        mistakeId: m.mistakeId,
-        ownerUid: uid,
-        attemptId: report.attemptId,
-        questionNumber: clampString(m.questionNumber, 40),
-        pageReference: m.pageReference ? clampString(m.pageReference, 60) : null,
-        topic: clampString(m.topic, 120),
-        category: m.category,
-        description: clampString(m.description, 800),
-        evidence: clampString(m.evidence, 1000),
-        evidenceType: m.evidenceType,
-        marksLost: m.marksLost,
-        confidence: m.confidence,
-        needsConfirmation: Boolean(m.needsConfirmation),
-        suggestedCorrection: clampString(m.suggestedCorrection, 1000),
-        createdAt: serverTimestamp(),
-      });
-    }
-
     for (const st of report.strategies.slice(0, 10)) {
       const stRef = doc(db, 'users', uid, 'examAttempts', report.attemptId, 'strategies', st.strategyId);
-      batch.set(stRef, {
+      primaryBatch.set(stRef, {
         strategyId: st.strategyId,
         ownerUid: uid,
         attemptId: report.attemptId,
@@ -309,7 +267,70 @@ export async function saveValidatedExamReport(
       });
     }
 
-    await batch.commit();
+    await primaryBatch.commit();
+
+    // Chunked writes for questions + mistakes (max 300 ops per batch)
+    const detailOps: Array<() => { ref: ReturnType<typeof doc>; data: Record<string, unknown> }> = [];
+
+    for (const qItem of report.questions.slice(0, 300)) {
+      detailOps.push(() => ({
+        ref: doc(db, 'users', uid, 'examAttempts', report.attemptId, 'questions', qItem.questionId),
+        data: {
+          questionId: qItem.questionId,
+          ownerUid: uid,
+          attemptId: report.attemptId,
+          questionNumber: clampString(qItem.questionNumber, 40),
+          subquestion: qItem.subquestion ? clampString(qItem.subquestion, 40) : null,
+          sectionId: qItem.sectionId ? clampString(qItem.sectionId, 128) : null,
+          topic: qItem.topic ? clampString(qItem.topic, 120) : null,
+          questionText: qItem.questionText ? clampString(qItem.questionText, 1000) : null,
+          studentAnswer: qItem.studentAnswer ? clampString(qItem.studentAnswer, 1500) : null,
+          expectedAnswer: qItem.expectedAnswer ? clampString(qItem.expectedAnswer, 1500) : null,
+          examinerAnnotation: qItem.examinerAnnotation ? clampString(qItem.examinerAnnotation, 650) : null,
+          markingCriteria: qItem.markingCriteria ? clampString(qItem.markingCriteria, 650) : null,
+          awardedMarks: qItem.awardedMarks,
+          maximumMarks: qItem.maximumMarks,
+          marksSource: qItem.marksSource,
+          extractionConfidence: qItem.extractionConfidence,
+          evidenceReferences: (qItem.evidenceReferences || []).slice(0, 15),
+          needsConfirmation: Boolean(qItem.needsConfirmation),
+          createdAt: serverTimestamp(),
+        },
+      }));
+    }
+
+    for (const m of report.mistakes.slice(0, 120)) {
+      detailOps.push(() => ({
+        ref: doc(db, 'users', uid, 'examAttempts', report.attemptId, 'mistakes', m.mistakeId),
+        data: {
+          mistakeId: m.mistakeId,
+          ownerUid: uid,
+          attemptId: report.attemptId,
+          questionNumber: clampString(m.questionNumber, 40),
+          pageReference: m.pageReference ? clampString(m.pageReference, 60) : null,
+          topic: clampString(m.topic, 120),
+          category: m.category,
+          description: clampString(m.description, 800),
+          evidence: clampString(m.evidence, 1000),
+          evidenceType: m.evidenceType,
+          marksLost: m.marksLost,
+          confidence: m.confidence,
+          needsConfirmation: Boolean(m.needsConfirmation),
+          suggestedCorrection: clampString(m.suggestedCorrection, 1000),
+          createdAt: serverTimestamp(),
+        },
+      }));
+    }
+
+    const BATCH_SLICE = 300;
+    for (let offset = 0; offset < detailOps.length; offset += BATCH_SLICE) {
+      const subBatch = writeBatch(db);
+      for (const buildOp of detailOps.slice(offset, offset + BATCH_SLICE)) {
+        const op = buildOp();
+        subBatch.set(op.ref, op.data);
+      }
+      await subBatch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, attemptPath);
   }
@@ -442,11 +463,14 @@ export async function getHydratedExamAttempt(
       return {
         questionId: x.questionId || d.id,
         questionNumber: x.questionNumber,
+        subquestion: x.subquestion ?? null,
         sectionId: x.sectionId ?? null,
         topic: x.topic ?? null,
         questionText: x.questionText ?? null,
         studentAnswer: x.studentAnswer ?? null,
         expectedAnswer: x.expectedAnswer ?? null,
+        examinerAnnotation: x.examinerAnnotation ?? null,
+        markingCriteria: x.markingCriteria ?? null,
         awardedMarks: typeof x.awardedMarks === 'number' ? x.awardedMarks : null,
         maximumMarks: typeof x.maximumMarks === 'number' ? x.maximumMarks : null,
         marksSource: x.marksSource || 'unknown',
@@ -719,4 +743,33 @@ export async function loadMistakesAndStrategiesForAttempts(
   );
 
   return { mistakesByAttempt, strategiesByAttempt };
+}
+
+/**
+ * Live diagnostic read/write probe on the signed-in owner's profile document.
+ * Performs a real Firestore read and, when the profile exists, an idempotent updatedAt touch
+ * to verify both read and write security rules without creating synthetic exam history.
+ */
+export async function verifyFirestoreOwnerReadWrite(uid: string): Promise<{
+  readOk: boolean;
+  writeOk: boolean;
+  detail: string;
+}> {
+  const ref = doc(db, 'users', uid);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
+    return {
+      readOk: true,
+      writeOk: false,
+      detail: 'Authenticated Firestore read succeeded; complete Student Profile setup to verify owner write rule.',
+    };
+  }
+  await updateDoc(ref, {
+    updatedAt: serverTimestamp(),
+  });
+  return {
+    readOk: true,
+    writeOk: true,
+    detail: `Verified live owner-isolated read and serverTimestamp write on users/${uid.slice(0, 6)}….`,
+  };
 }

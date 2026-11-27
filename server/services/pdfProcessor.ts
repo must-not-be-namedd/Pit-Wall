@@ -15,6 +15,14 @@ export interface DocumentPageBatch {
   bytes: Uint8Array;
 }
 
+export interface PdfBatchPlanItem {
+  batchIndex: number;
+  totalBatches: number;
+  startPage: number; // 1-based inclusive within this PDF
+  endPage: number; // 1-based inclusive within this PDF
+  totalDocumentPages: number;
+}
+
 /**
  * Inspects a PDF file on disk and returns its exact page count.
  * Rejects corrupt, empty, or password-protected PDFs with a clear actionable error.
@@ -52,7 +60,55 @@ export async function inspectPdfPageCountFromBytes(rawBytes: Uint8Array): Promis
 }
 
 /**
- * Splits a multi-page PDF of any length (e.g. 20, 40, 80+ pages — no arbitrary 20-page cap)
+ * Computes ordered 1-based page batch ranges without materialising PDF sub-documents in RAM.
+ */
+export function planPdfPageBatches(totalPages: number, pagesPerBatch = PITWALL_CONFIG.pdfBatchPages): PdfBatchPlanItem[] {
+  const batchSize = Math.max(1, pagesPerBatch);
+  const totalBatches = Math.ceil(totalPages / batchSize);
+  const plan: PdfBatchPlanItem[] = [];
+  for (let b = 0; b < totalBatches; b += 1) {
+    const startPage = b * batchSize + 1;
+    const endPage = Math.min(totalPages, startPage + batchSize - 1);
+    plan.push({
+      batchIndex: b,
+      totalBatches,
+      startPage,
+      endPage,
+      totalDocumentPages: totalPages,
+    });
+  }
+  return plan;
+}
+
+/**
+ * Extracts ONLY a single 1-based page range [startPage..endPage] from a PDF on disk.
+ * Used during long-document analysis so large PDFs are never held as simultaneous base64 copies in memory.
+ */
+export async function extractPdfPageRangeFromFile(params: {
+  filePath: string;
+  startPage: number; // 1-based inclusive
+  endPage: number; // 1-based inclusive
+}): Promise<Uint8Array> {
+  const rawBytes = await fs.readFile(params.filePath);
+  const srcDoc = await PDFDocument.load(rawBytes, { ignoreEncryption: false });
+  const totalPages = srcDoc.getPageCount();
+  const startZero = Math.max(0, params.startPage - 1);
+  const endZero = Math.min(totalPages - 1, params.endPage - 1);
+
+  const indices: number[] = [];
+  for (let p = startZero; p <= endZero; p += 1) {
+    indices.push(p);
+  }
+  const batchDoc = await PDFDocument.create();
+  const copied = await batchDoc.copyPages(srcDoc, indices);
+  for (const page of copied) {
+    batchDoc.addPage(page);
+  }
+  return batchDoc.save();
+}
+
+/**
+ * Splits a multi-page PDF of any length (e.g. 25, 45, 80+ pages — no arbitrary 20-page cap)
  * into ordered page-batch PDF buffers while preserving exact 1-based original page references.
  */
 export async function splitPdfIntoPageBatches(params: {

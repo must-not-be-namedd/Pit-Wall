@@ -3,7 +3,14 @@ import fs from 'node:fs';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { PDFDocument } from 'pdf-lib';
 import { z } from 'zod';
-import { getGeminiClient, isGeminiConfigured, PITWALL_CONFIG } from '../config/gemini';
+import {
+  getGeminiClient,
+  getModelResolutionStatus,
+  isGeminiConfigured,
+  markModelUnavailableAndFallback,
+  PITWALL_CONFIG,
+  resolveRuntimeGeminiModel,
+} from '../config/gemini';
 import {
   getConfiguredFirebaseProjectId,
   requireFirebaseAuth,
@@ -15,23 +22,30 @@ import {
   createAndRunAnalysisJob,
   getOwnedJob,
   listOwnedJobs,
+  recordJobPersistenceOutcome,
   retryOwnedJob,
 } from '../services/jobStore';
 import { splitPdfIntoPageBatches } from '../services/pdfProcessor';
+import { generateRadioReply, streamRadioReply } from '../services/radioChatService';
 import {
   appendUploadChunk,
   cleanupExpiredUploads,
   cleanupUploadFile,
   finalizeUploadSession,
   getOwnedUploadSession,
+  getOwnedUploadStatus,
   initUploadSession,
 } from '../services/uploadManager';
 import { createRequestId, logError, logInfo } from '../utils/logger';
-import type { DiagnosticCheckResult, DiagnosticSuiteReport } from '../../shared/types';
+import type {
+  DiagnosticCheckResult,
+  DiagnosticSuiteReport,
+  RadioChatRequestPayload,
+} from '../../shared/types';
 
 export const apiRouter = express.Router();
 
-// Attach requestId and strict JSON content-type header on every /api/* response
+// Attach requestId and strict JSON / no-store headers on every /api/* request
 apiRouter.use((req: Request, res: Response, next: NextFunction) => {
   req.requestId = createRequestId();
   res.setHeader('X-Request-Id', req.requestId);
@@ -42,8 +56,10 @@ apiRouter.use((req: Request, res: Response, next: NextFunction) => {
 // -----------------------------------------------------------------------------
 // GET /api/health — Genuine runtime health telemetry
 // -----------------------------------------------------------------------------
-apiRouter.get('/health', (req: Request, res: Response) => {
+apiRouter.get('/health', (_req: Request, res: Response) => {
+  const req = _req;
   const firebaseProjectId = getConfiguredFirebaseProjectId();
+  const modelStatus = getModelResolutionStatus();
   const tempReady = (() => {
     try {
       fs.mkdirSync(PITWALL_CONFIG.tempRootDir, { recursive: true });
@@ -65,14 +81,17 @@ apiRouter.get('/health', (req: Request, res: Response) => {
     config: {
       geminiConfigured: isGeminiConfigured(),
       geminiModel: PITWALL_CONFIG.geminiModel,
+      modelResolution: modelStatus,
       analysisVersion: PITWALL_CONFIG.analysisVersion,
       firebaseConfigured: Boolean(firebaseProjectId),
       firebaseProjectId: firebaseProjectId ?? null,
       tempStorageWritable: tempReady,
       uploadChunkBytes: PITWALL_CONFIG.uploadChunkBytes,
+      maxUploadChunks: PITWALL_CONFIG.maxUploadChunks,
       maxFileBytes: PITWALL_CONFIG.maxFileBytes,
       pdfBatchPages: PITWALL_CONFIG.pdfBatchPages,
       acceptedMimeTypes: Array.from(PITWALL_CONFIG.allowedMimeTypes),
+      storageArchitecture: 'transient-chunked-server-v1',
     },
   });
 });
@@ -85,7 +104,7 @@ const InitUploadSchema = z.object({
   fileName: z.string().min(1).max(200),
   mimeType: z.string().min(3).max(80),
   totalSizeBytes: z.number().int().positive(),
-  totalChunks: z.number().int().min(1).max(200),
+  totalChunks: z.number().int().min(1).max(PITWALL_CONFIG.maxUploadChunks),
 });
 
 apiRouter.post('/uploads/init', express.json({ limit: '64kb' }), requireFirebaseAuth, (req, res, next) => {
@@ -109,6 +128,20 @@ apiRouter.post('/uploads/init', express.json({ limit: '64kb' }), requireFirebase
         totalChunks: session.totalChunks,
         chunkSizeBytes: PITWALL_CONFIG.uploadChunkBytes,
       },
+      requestId: req.requestId,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Inspect upload session status for interrupted-upload resumption
+apiRouter.get('/uploads/:uploadId', requireFirebaseAuth, (req, res, next) => {
+  try {
+    const status = getOwnedUploadStatus(req.params.uploadId, req.authUser!.uid);
+    res.status(200).json({
+      ok: true,
+      upload: status,
       requestId: req.requestId,
     });
   } catch (err) {
@@ -264,6 +297,126 @@ apiRouter.post('/analysis/jobs/:jobId/cancel', requireFirebaseAuth, (req, res, n
   }
 });
 
+const PersistenceStatusSchema = z.object({
+  persisted: z.boolean(),
+  errorMessage: z.string().max(400).optional(),
+});
+
+apiRouter.post(
+  '/analysis/jobs/:jobId/persistence',
+  express.json({ limit: '32kb' }),
+  requireFirebaseAuth,
+  (req, res, next) => {
+    try {
+      const parsed = PersistenceStatusSchema.parse(req.body);
+      const job = recordJobPersistenceOutcome({
+        jobId: req.params.jobId,
+        ownerUid: req.authUser!.uid,
+        persisted: parsed.persisted,
+        errorMessage: parsed.errorMessage,
+      });
+      res.status(200).json({ ok: true, job, requestId: req.requestId });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// -----------------------------------------------------------------------------
+// Live Engineer's Radio AI Chatbot (/api/radio/chat) — Authenticated
+// Supports both SSE streaming (?stream=1) and standard JSON response.
+// -----------------------------------------------------------------------------
+const RadioChatSchema = z.object({
+  message: z.string().min(1).max(3000),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'engineer']),
+        content: z.string().min(1).max(8000),
+      })
+    )
+    .max(24)
+    .default([]),
+  preferredLanguage: z.enum(['en', 'hi']).optional(),
+  studentContext: z
+    .object({
+      displayName: z.string().max(100).optional(),
+      classLevel: z.enum(['Class 10', 'Class 12']).optional(),
+      board: z.string().max(80).optional(),
+      goal: z.string().max(200).nullable().optional(),
+    })
+    .optional(),
+  activeAttempt: z.record(z.string(), z.unknown()).nullable().optional(),
+  recentAttempts: z.array(z.record(z.string(), z.unknown())).max(20).optional(),
+});
+
+apiRouter.post('/radio/chat', express.json({ limit: '1mb' }), requireFirebaseAuth, async (req, res, next) => {
+  const wantsStream = req.query.stream === '1' || req.headers.accept === 'text/event-stream';
+
+  try {
+    const parsed = RadioChatSchema.parse(req.body) as unknown as RadioChatRequestPayload;
+
+    if (!wantsStream) {
+      const result = await generateRadioReply({
+        requestId: req.requestId,
+        verifiedUid: req.authUser!.uid,
+        payload: parsed,
+      });
+      res.status(200).json({
+        ok: true,
+        ...result,
+        requestId: req.requestId,
+      });
+      return;
+    }
+
+    // Server-Sent Events streaming mode
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
+    const sendEvent = (event: string, data: unknown) => {
+      if (clientClosed) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    try {
+      await streamRadioReply({
+        requestId: req.requestId,
+        verifiedUid: req.authUser!.uid,
+        payload: parsed,
+        isClientAborted: () => clientClosed,
+        onMeta: (meta) => {
+          sendEvent('meta', { ...meta, requestId: req.requestId });
+        },
+        onDelta: (deltaText) => {
+          sendEvent('delta', { text: deltaText });
+        },
+      });
+      sendEvent('done', { ok: true, requestId: req.requestId });
+    } catch (streamErr) {
+      const status = (streamErr as { statusCode?: number })?.statusCode ?? 503;
+      const code = (streamErr as { code?: string })?.code ?? 'RADIO_STREAM_ERROR';
+      const message =
+        streamErr instanceof Error ? streamErr.message : 'Engineer’s Radio stream interrupted.';
+      sendEvent('error', { code, message, statusCode: status, requestId: req.requestId });
+    } finally {
+      if (!clientClosed) {
+        res.end();
+      }
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
 // -----------------------------------------------------------------------------
 // Permanent Developer Diagnostics Endpoint (GET /api/diagnostics/run)
 // Tests real backend capabilities without ever exposing secrets or PII.
@@ -278,7 +431,9 @@ apiRouter.get('/diagnostics/run', async (req, res) => {
     name: 'Backend API & JSON Response Contract',
     status: 'pass',
     latencyMs: 1,
-    detail: `Express API mounted before SPA fallback; responding with application/json (requestId: ${req.requestId}).`,
+    endpoint: 'GET /api/diagnostics/run',
+    httpStatus: 200,
+    detail: `Express API mounted before SPA fallback; responding with application/json (requestId: ${req.requestId}, uptime: ${Math.round(process.uptime())}s).`,
     timestamp: new Date().toISOString(),
   });
 
@@ -290,6 +445,8 @@ apiRouter.get('/diagnostics/run', async (req, res) => {
       name: 'Server Firebase ID Token Verification',
       status: 'unverified',
       latencyMs: Date.now() - authStart,
+      endpoint: 'GET /api/diagnostics/run',
+      httpStatus: 200,
       detail: 'No Authorization Bearer token sent with diagnostic request.',
       guidance: 'Sign in with a student account and re-run diagnostics to verify live token authentication.',
       timestamp: new Date().toISOString(),
@@ -302,7 +459,9 @@ apiRouter.get('/diagnostics/run', async (req, res) => {
         name: 'Server Firebase ID Token Verification',
         status: 'pass',
         latencyMs: Date.now() - authStart,
-        detail: `Verified Firebase token on project ${getConfiguredFirebaseProjectId()} (emailVerified=${user.emailVerified}).`,
+        endpoint: 'Authorization: Bearer <ID_TOKEN>',
+        httpStatus: 200,
+        detail: `Verified Firebase ID token on project ${getConfiguredFirebaseProjectId()} (emailVerified=${user.emailVerified}).`,
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
@@ -311,14 +470,17 @@ apiRouter.get('/diagnostics/run', async (req, res) => {
         name: 'Server Firebase ID Token Verification',
         status: 'fail',
         latencyMs: Date.now() - authStart,
-        detail: err instanceof Error ? err.message : 'Token verification failed.',
+        endpoint: 'Authorization: Bearer <ID_TOKEN>',
+        httpStatus: 401,
+        detail: 'Firebase ID token verification failed.',
+        errorDetails: err instanceof Error ? err.message : 'Token verification failed.',
         guidance: 'Sign out and sign in again to refresh your Firebase ID token.',
         timestamp: new Date().toISOString(),
       });
     }
   }
 
-  // 3. Transient Upload Storage & Cleanup Self-Test
+  // 3. Resumable Upload Session, Status Recovery, Magic-Byte Check & Cleanup
   const uploadStart = Date.now();
   try {
     const testUid = `diag_${crypto.randomBytes(4).toString('hex')}`;
@@ -340,102 +502,214 @@ apiRouter.get('/diagnostics/run', async (req, res) => {
       chunkIndex: 0,
       chunkBuffer: bytes,
     });
+    const statusSnap = getOwnedUploadStatus(session.uploadId, testUid);
+    if (statusSnap.receivedChunks.length !== 1) {
+      throw new Error('Resumable upload status check did not report received chunk.');
+    }
     const meta = await finalizeUploadSession(session.uploadId, testUid);
     cleanupUploadFile(session.uploadId);
 
     checks.push({
       id: 'upload_pipeline',
-      name: 'Chunked Upload, Magic-Byte Check & Cleanup',
+      name: 'Resumable Upload, Magic-Byte Check & Temp Cleanup',
       status: 'pass',
       latencyMs: Date.now() - uploadStart,
-      detail: `Verified chunk write, %PDF signature validation (${meta.sizeBytes} bytes, ${meta.pageCount} page), and temp cleanup.`,
+      endpoint: '/api/uploads/init -> /chunk -> /:id -> /complete',
+      httpStatus: 200,
+      detail: `Verified chunk write, resumable status query, %PDF signature check (${meta.sizeBytes} bytes, ${meta.pageCount} page), and immediate temp file removal.`,
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
     checks.push({
       id: 'upload_pipeline',
-      name: 'Chunked Upload, Magic-Byte Check & Cleanup',
+      name: 'Resumable Upload, Magic-Byte Check & Temp Cleanup',
       status: 'fail',
       latencyMs: Date.now() - uploadStart,
-      detail: err instanceof Error ? err.message : 'Upload self-test failed.',
-      guidance: 'Check container /tmp write permissions and disk availability.',
+      endpoint: '/api/uploads/*',
+      httpStatus: 500,
+      detail: 'Upload self-test failed.',
+      errorDetails: err instanceof Error ? err.message : String(err),
+      guidance: 'Check ephemeral container temp directory write permissions and disk availability.',
       timestamp: new Date().toISOString(),
     });
   }
 
-  // 4. Multi-Page PDF Batching (25-page synthetic test — proves no 20-page truncation)
+  // 4. Large-File (>10 MB) Multi-Chunk Stream Self-Test (Proves >10 MB restriction is removed)
+  const largeStart = Date.now();
+  try {
+    const testUid = `diag_lg_${crypto.randomBytes(4).toString('hex')}`;
+    const doc = await PDFDocument.create();
+    doc.addPage([400, 600]).drawText('Large Scan Probe Page 1');
+    const basePdf = Buffer.from(await doc.save());
+    const targetSize = 10.5 * 1024 * 1024;
+    const padLen = Math.max(0, Math.ceil(targetSize - basePdf.length));
+    const largeBuf = Buffer.concat([basePdf, Buffer.from('\n%' + 'X'.repeat(Math.max(0, padLen - 2)))]);
+    const chunkBytes = PITWALL_CONFIG.uploadChunkBytes;
+    const totalChunks = Math.ceil(largeBuf.length / chunkBytes);
+
+    const session = initUploadSession({
+      ownerUid: testUid,
+      role: 'answer_sheet',
+      fileName: 'diag-10.5mb.pdf',
+      mimeType: 'application/pdf',
+      totalSizeBytes: largeBuf.length,
+      totalChunks,
+    });
+    for (let c = 0; c < totalChunks; c += 1) {
+      const start = c * chunkBytes;
+      const end = Math.min(largeBuf.length, start + chunkBytes);
+      appendUploadChunk({
+        uploadId: session.uploadId,
+        ownerUid: testUid,
+        chunkIndex: c,
+        chunkBuffer: largeBuf.subarray(start, end),
+      });
+    }
+    const meta = await finalizeUploadSession(session.uploadId, testUid);
+    cleanupUploadFile(session.uploadId);
+
+    checks.push({
+      id: 'large_file_processing',
+      name: 'Large-File (>10 MB) Chunked Stream Processing',
+      status: 'pass',
+      latencyMs: Date.now() - largeStart,
+      endpoint: 'PUT /api/uploads/:uploadId/chunk',
+      httpStatus: 200,
+      detail: `Streamed and verified a ${(meta.sizeBytes / (1024 * 1024)).toFixed(2)} MB PDF across ${totalChunks} chunks (ceiling: ${Math.round(PITWALL_CONFIG.maxFileBytes / (1024 * 1024))} MB) and cleaned up temp file.`,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    checks.push({
+      id: 'large_file_processing',
+      name: 'Large-File (>10 MB) Chunked Stream Processing',
+      status: 'fail',
+      latencyMs: Date.now() - largeStart,
+      endpoint: 'PUT /api/uploads/:uploadId/chunk',
+      httpStatus: 500,
+      detail: 'Large-file >10 MB self-test failed.',
+      errorDetails: err instanceof Error ? err.message : String(err),
+      guidance: 'Check available /tmp ephemeral disk space on container.',
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  // 5. Long-Document PDF Batching (25-Page & 45-Page Ordered Tests — Proves Zero 20-Page Truncation)
   const pdfStart = Date.now();
   try {
-    const pdfDoc = await PDFDocument.create();
-    for (let i = 0; i < 25; i += 1) {
-      pdfDoc.addPage([300, 400]).drawText(`Page ${i + 1}`);
-    }
-    const raw = await pdfDoc.save();
-    const batches = await splitPdfIntoPageBatches({
-      rawBytes: raw,
-      role: 'answer_sheet',
-      fileName: 'diag-25p.pdf',
-    });
-    const lastBatch = batches[batches.length - 1];
-    if (lastBatch.endPage !== 25) {
-      throw new Error(`Expected 25 pages preserved, got ${lastBatch.endPage}`);
+    for (const targetPages of [25, 45]) {
+      const pdfDoc = await PDFDocument.create();
+      for (let i = 0; i < targetPages; i += 1) {
+        pdfDoc.addPage([300, 400]).drawText(`Page ${i + 1}`);
+      }
+      const raw = await pdfDoc.save();
+      const batches = await splitPdfIntoPageBatches({
+        rawBytes: raw,
+        role: 'answer_sheet',
+        fileName: `diag-${targetPages}p.pdf`,
+      });
+      const lastBatch = batches[batches.length - 1];
+      const coveredPages = batches.reduce((acc, b) => acc + (b.endPage - b.startPage + 1), 0);
+      if (batches[0].startPage !== 1 || lastBatch.endPage !== targetPages || coveredPages !== targetPages) {
+        throw new Error(`Expected Pages 1–${targetPages}, got 1–${lastBatch.endPage} (${coveredPages} covered).`);
+      }
     }
     checks.push({
       id: 'pdf_batching',
-      name: 'Multi-Page PDF Batch Extraction (25-Page Test)',
+      name: 'Long-Document PDF Batching (25-Page & 45-Page Order Test)',
       status: 'pass',
       latencyMs: Date.now() - pdfStart,
-      detail: `Split synthetic 25-page PDF into ${batches.length} ordered batches (${PITWALL_CONFIG.pdfBatchPages} pages/batch), preserving Pages 1–25.`,
+      endpoint: 'pdfProcessor.splitPdfIntoPageBatches',
+      httpStatus: 200,
+      detail: `Verified both 25-page and 45-page synthetic PDFs split into ordered ${PITWALL_CONFIG.pdfBatchPages}-page batches with 100% page coverage and zero omissions.`,
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
     checks.push({
       id: 'pdf_batching',
-      name: 'Multi-Page PDF Batch Extraction (25-Page Test)',
+      name: 'Long-Document PDF Batching (25-Page & 45-Page Order Test)',
       status: 'fail',
       latencyMs: Date.now() - pdfStart,
-      detail: err instanceof Error ? err.message : 'PDF batching test failed.',
+      endpoint: 'pdfProcessor.splitPdfIntoPageBatches',
+      httpStatus: 500,
+      detail: 'Long-document PDF batching test failed.',
+      errorDetails: err instanceof Error ? err.message : String(err),
       timestamp: new Date().toISOString(),
     });
   }
 
-  // 5. Gemini API Configuration & Optional Live Probe
+  // 6. Gemini Model Auto-Resolution & Optional Live Connectivity Probe
   const geminiStart = Date.now();
   if (!isGeminiConfigured()) {
+    const modelInfo = getModelResolutionStatus();
     checks.push({
       id: 'gemini_connectivity',
-      name: `Gemini Server Connectivity (${PITWALL_CONFIG.geminiModel})`,
+      name: `Gemini Connectivity & Model Selection (${modelInfo.selectedModel})`,
       status: 'fail',
       latencyMs: Date.now() - geminiStart,
-      detail: 'GEMINI_API_KEY is not configured in server environment.',
-      guidance: 'Configure GEMINI_API_KEY in AI Studio Settings > Secrets.',
+      endpoint: 'POST /api/analysis/jobs · POST /api/radio/chat',
+      httpStatus: 503,
+      detail: `GEMINI_API_KEY is not configured in the server environment (selected model: ${modelInfo.selectedModel}).`,
+      errorDetails: 'Missing GEMINI_API_KEY environment secret.',
+      guidance: 'Configure GEMINI_API_KEY in AI Studio Settings > Secrets or .env.local (keep GEMINI_MODEL separate from your API key).',
       timestamp: new Date().toISOString(),
     });
   } else if (!probeGemini) {
+    const resolved = await resolveRuntimeGeminiModel();
     checks.push({
       id: 'gemini_connectivity',
-      name: `Gemini Server Connectivity (${PITWALL_CONFIG.geminiModel})`,
-      status: 'unverified',
+      name: `Gemini Connectivity & Model Selection (${resolved.selectedModel})`,
+      status: resolved.verifiedAccessible ? 'pass' : 'unverified',
       latencyMs: Date.now() - geminiStart,
-      detail: `GEMINI_API_KEY is present for model ${PITWALL_CONFIG.geminiModel}. Enable "Include Live Gemini Probe" to send a live API test call.`,
-      guidance: 'Run with live Gemini probe enabled when you want to spend 1 lightweight request verifying live quota.',
+      endpoint: 'ai.models.list',
+      httpStatus: 200,
+      detail: `GEMINI_API_KEY configured; active runtime model=${resolved.selectedModel} (${resolved.source}). ${
+        resolved.note || ''
+      } Enable "Include live Gemini probe" to execute a generation round-trip.`,
+      guidance: resolved.verifiedAccessible
+        ? undefined
+        : 'Tick "Include live Gemini probe" and re-run diagnostics to verify live generation quota.',
       timestamp: new Date().toISOString(),
     });
   } else {
     try {
+      const resolved = await resolveRuntimeGeminiModel({ forceRefresh: true });
       const ai = getGeminiClient();
-      const resp = await ai.models.generateContent({
-        model: PITWALL_CONFIG.geminiModel,
-        contents: 'Respond with the single word OK.',
-      });
-      const text = (resp.text ?? '').trim();
+      let activeModel = resolved.selectedModel;
+      let text = '';
+      try {
+        const resp = await ai.models.generateContent({
+          model: activeModel,
+          contents: 'Respond with the single word OK.',
+        });
+        text = (resp.text ?? '').trim();
+      } catch (innerErr) {
+        const cl = classifyGeminiError(innerErr);
+        if (cl.code === 'GEMINI_MODEL_UNAVAILABLE') {
+          const fallback = markModelUnavailableAndFallback(activeModel);
+          if (fallback) {
+            activeModel = fallback;
+            const retryResp = await ai.models.generateContent({
+              model: activeModel,
+              contents: 'Respond with the single word OK.',
+            });
+            text = (retryResp.text ?? '').trim();
+          } else {
+            throw innerErr;
+          }
+        } else {
+          throw innerErr;
+        }
+      }
+
       checks.push({
         id: 'gemini_connectivity',
-        name: `Gemini Server Connectivity (${PITWALL_CONFIG.geminiModel})`,
+        name: `Gemini Connectivity & Model Selection (${activeModel})`,
         status: text ? 'pass' : 'fail',
         latencyMs: Date.now() - geminiStart,
+        endpoint: `generateContent (${activeModel})`,
+        httpStatus: text ? 200 : 502,
         detail: text
-          ? `Live Gemini response received from ${PITWALL_CONFIG.geminiModel}.`
+          ? `Live Gemini generation verified on model ${activeModel} (analysis + Engineer’s Radio ready).`
           : 'Gemini returned an empty response.',
         timestamp: new Date().toISOString(),
       });
@@ -443,11 +717,14 @@ apiRouter.get('/diagnostics/run', async (req, res) => {
       const classified = classifyGeminiError(err);
       checks.push({
         id: 'gemini_connectivity',
-        name: `Gemini Server Connectivity (${PITWALL_CONFIG.geminiModel})`,
+        name: `Gemini Connectivity & Model Selection (${PITWALL_CONFIG.geminiModel})`,
         status: 'fail',
         latencyMs: Date.now() - geminiStart,
+        endpoint: `generateContent (${PITWALL_CONFIG.geminiModel})`,
+        httpStatus: 503,
         detail: `${classified.code}: ${classified.message}`,
-        guidance: 'Check API key validity, model availability, or free-tier rate limits in Settings > Secrets.',
+        errorDetails: err instanceof Error ? err.message.slice(0, 240) : String(err),
+        guidance: 'Verify GEMINI_API_KEY validity, model availability, or free-tier rate limits in AI Studio Settings > Secrets.',
         timestamp: new Date().toISOString(),
       });
     }
@@ -489,8 +766,28 @@ apiRouter.use((err: unknown, req: Request, res: Response, _next: NextFunction) =
     return;
   }
 
-  const statusCode = (err as { statusCode?: number })?.statusCode ?? 500;
-  const code = (err as { code?: string })?.code ?? 'INTERNAL_SERVER_ERROR';
+  // Handle Express body-parser malformed JSON SyntaxError & PayloadTooLargeError cleanly as JSON
+  if (err instanceof SyntaxError && 'body' in (err as unknown as Record<string, unknown>)) {
+    res.status(400).json({
+      ok: false,
+      error: {
+        code: 'MALFORMED_JSON_BODY',
+        message: 'Request body contained invalid JSON.',
+      },
+      requestId: req.requestId,
+    });
+    return;
+  }
+
+  const errRecord = err as { statusCode?: number; status?: number; code?: string; type?: string };
+  const statusCode =
+    errRecord?.type === 'entity.too.large'
+      ? 413
+      : errRecord?.statusCode ?? errRecord?.status ?? 500;
+  const code =
+    errRecord?.type === 'entity.too.large'
+      ? 'PAYLOAD_TOO_LARGE'
+      : errRecord?.code ?? 'INTERNAL_SERVER_ERROR';
   const message = err instanceof Error ? err.message : 'An unexpected server error occurred.';
 
   logError({

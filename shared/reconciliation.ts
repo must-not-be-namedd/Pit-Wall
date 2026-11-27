@@ -47,11 +47,14 @@ export interface RawCandidateAnalysis {
   }>;
   questions?: Array<{
     questionNumber: string;
+    subquestion?: string | null;
     sectionName?: string | null;
     topic?: string | null;
     questionText?: string | null;
     studentAnswer?: string | null;
     expectedAnswer?: string | null;
+    examinerAnnotation?: string | null;
+    markingCriteria?: string | null;
     awardedMarks?: number | null;
     maximumMarks?: number | null;
     marksSource?: Exclude<MarksSource, 'mixed'>;
@@ -225,9 +228,10 @@ export function reconcileExamReport(params: {
 
   rawQuestions.forEach((raw, idx) => {
     const qNum = clampString(raw.questionNumber, 40) || `Q${idx + 1}`;
-    const dedupeKey = qNum.toLowerCase();
+    const subq = raw.subquestion ? clampString(raw.subquestion, 40) : null;
+    const dedupeKey = `${qNum.toLowerCase()}::${(subq || '').toLowerCase()}`;
     if (seenQuestionNumbers.has(dedupeKey)) {
-      limitations.push(`Duplicate extraction for ${qNum} was merged to prevent double-counting.`);
+      limitations.push(`Duplicate extraction for ${qNum}${subq ? ` (${subq})` : ''} was merged to prevent double-counting.`);
       return;
     }
     seenQuestionNumbers.add(dedupeKey);
@@ -245,13 +249,16 @@ export function reconcileExamReport(params: {
       : [];
 
     questions.push({
-      questionId: sanitizeId(`q-${idx + 1}-${qNum}`, 'q', idx),
+      questionId: sanitizeId(`q-${idx + 1}-${qNum}${subq ? `-${subq}` : ''}`, 'q', idx),
       questionNumber: qNum,
+      subquestion: subq || null,
       sectionId: linkedSectionId,
-      topic: raw.topic ? clampString(raw.topic, 120) : null,
-      questionText: raw.questionText ? clampString(raw.questionText, 950) : null,
-      studentAnswer: raw.studentAnswer ? clampString(raw.studentAnswer, 1450) : null,
-      expectedAnswer: raw.expectedAnswer ? clampString(raw.expectedAnswer, 1450) : null,
+      topic: raw.topic ? clampString(raw.topic, 120) || null : null,
+      questionText: raw.questionText ? clampString(raw.questionText, 950) || null : null,
+      studentAnswer: raw.studentAnswer ? clampString(raw.studentAnswer, 1450) || null : null,
+      expectedAnswer: raw.expectedAnswer ? clampString(raw.expectedAnswer, 1450) || null : null,
+      examinerAnnotation: raw.examinerAnnotation ? clampString(raw.examinerAnnotation, 600) || null : null,
+      markingCriteria: raw.markingCriteria ? clampString(raw.markingCriteria, 600) || null : null,
       awardedMarks: qAwarded,
       maximumMarks: qMax,
       marksSource: qAwarded === null ? 'unknown' : raw.marksSource ?? 'unknown',

@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -8,7 +9,14 @@ import {
   Target,
   TrendingUp,
 } from 'lucide-react';
-import { CircuitTrackTelemetrySvg, PitWallLogo, StartLightsIndicator } from '../components/MotorsportMotifs';
+import {
+  CircuitTrackTelemetrySvg,
+  PitWallLogo,
+  SoundControlPopover,
+  StartLightsIndicator,
+} from '../components/MotorsportMotifs';
+
+const LazyPitWall3DStage = React.lazy(() => import('../components/PitWall3DStage'));
 
 export function WelcomeScreen({
   onStartOnboarding,
@@ -17,10 +25,30 @@ export function WelcomeScreen({
   onStartOnboarding: () => void;
   onGoToAuth: () => void;
 }) {
+  const shouldReduceMotion = useReducedMotion();
+  const [litLights, setLitLights] = useState<number>(shouldReduceMotion ? 5 : 1);
+
+  // Non-blocking FIA 5-light start sequence on entry
+  useEffect(() => {
+    if (shouldReduceMotion) {
+      setLitLights(5);
+      return;
+    }
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    for (let step = 2; step <= 5; step += 1) {
+      timers.push(
+        setTimeout(() => {
+          setLitLights(step);
+        }, (step - 1) * 190)
+      );
+    }
+    return () => timers.forEach((t) => clearTimeout(t));
+  }, [shouldReduceMotion]);
+
   return (
     <div className="min-h-screen pitwall-grid-bg text-[#E6EBF5] flex flex-col">
       {/* Clean 3-zone Top Bar Contract */}
-      <header className="w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between gap-8">
+      <header className="w-full max-w-6xl mx-auto px-6 py-5 flex items-center justify-between gap-4 sm:gap-8">
         <PitWallLogo />
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#94A3B8]">
           <a href="#workflow" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
@@ -37,7 +65,8 @@ export function WelcomeScreen({
             Briefing
           </button>
         </nav>
-        <div className="shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <SoundControlPopover />
           <button
             type="button"
             onClick={onGoToAuth}
@@ -48,16 +77,25 @@ export function WelcomeScreen({
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-6xl mx-auto px-6 py-10 lg:py-16 space-y-16">
-        {/* Hero Split */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-6 py-10 lg:py-14 space-y-16">
+        {/* Hero Split with Interactive 3D Pit Wall Stage */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-          <div className="lg:col-span-7 space-y-6">
-            <StartLightsIndicator litCount={5} label="RACE CONTROL · CLASS 10 & 12" />
+          <motion.div
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, ease: 'easeOut' }}
+            className="lg:col-span-6 space-y-6"
+          >
+            <StartLightsIndicator
+              litCount={litLights}
+              label={litLights === 5 ? 'LIGHTS OUT · RACE CONTROL READY' : 'INITIALISING START SEQUENCE…'}
+            />
             <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-white leading-[1.12] [text-wrap:balance]">
               Your Personal Race Engineer for Exam Preparation
             </h1>
             <p className="text-base sm:text-lg text-[#94A3B8] max-w-xl leading-relaxed">
-              Upload your marked answer sheet or log section marks. Pit Wall diagnoses exactly where marks were lost, verifies every calculation deterministically, and builds a focused Pit-Stop Strategy before your next paper.
+              Upload your marked answer sheet or log section marks. Pit Wall diagnoses exactly where marks were lost, verifies every calculation deterministically, and pairs you with{' '}
+              <span className="text-[#E6EBF5] font-medium">Engineer’s Radio</span> to build a focused Pit-Stop Strategy before your next paper.
             </p>
             <div className="flex flex-wrap items-center gap-4 pt-2">
               <button
@@ -77,64 +115,73 @@ export function WelcomeScreen({
               </button>
             </div>
             <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-x-4 gap-y-1.5 pt-2 text-xs text-[#94A3B8]">
-              <span>Evidence-backed Gemini analysis</span>
+              <span>Multi-page PDF & photo analysis</span>
               <span aria-hidden="true" className="hidden sm:inline">·</span>
               <span>Deterministic server mark math</span>
               <span aria-hidden="true" className="hidden sm:inline">·</span>
-              <span>Private Firestore history</span>
+              <span>Live Engineer’s Radio AI tutor</span>
             </div>
-          </div>
+          </motion.div>
 
-          <div className="lg:col-span-5">
-            <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-6 space-y-5">
-              <div className="flex items-center justify-between border-b border-[#1E3254] pb-3">
-                <span className="font-display text-xs font-semibold tracking-wider text-[#E6EBF5]">
-                  TELEMETRY PIPELINE
-                </span>
-                <span className="font-mono-tabular text-xs text-[#22D3EE]">
-                  3 SECTORS
-                </span>
+          <motion.div
+            initial={shouldReduceMotion ? false : { opacity: 0, scale: 0.98 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.4, ease: 'easeOut', delay: 0.08 }}
+            className="lg:col-span-6 space-y-3"
+          >
+            <Suspense
+              fallback={
+                <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-6 space-y-4">
+                  <CircuitTrackTelemetrySvg className="w-full h-auto" />
+                </div>
+              }
+            >
+              <LazyPitWall3DStage
+                mode="welcome"
+                statusBadge="PIT WALL 3D TELEMETRY BAY"
+                subtitle="Drag to inspect F1 telemetry chassis · Toggle 2D anytime"
+                heightClass="h-72 sm:h-80"
+              />
+            </Suspense>
+
+            <div className="grid grid-cols-3 gap-3 bg-[#0E1A30] border border-[#1E3254] rounded-xl p-4 text-xs">
+              <div>
+                <div className="font-mono-tabular text-[#3B82F6] font-semibold">Sector 1</div>
+                <div className="text-[#94A3B8] mt-0.5">Long-PDF & photo intake</div>
               </div>
-              <CircuitTrackTelemetrySvg className="w-full h-auto" />
-              <div className="grid grid-cols-3 gap-3 pt-2 border-t border-[#1E3254] text-xs">
-                <div>
-                  <div className="font-mono-tabular text-[#3B82F6] font-semibold">Sector 1</div>
-                  <div className="text-[#94A3B8] mt-0.5">Multi-page paper intake</div>
-                </div>
-                <div>
-                  <div className="font-mono-tabular text-[#00A9A5] font-semibold">Sector 2</div>
-                  <div className="text-[#94A3B8] mt-0.5">Mistake & mark proof</div>
-                </div>
-                <div>
-                  <div className="font-mono-tabular text-[#F9C846] font-semibold">Sector 3</div>
-                  <div className="text-[#94A3B8] mt-0.5">Actionable drill plan</div>
-                </div>
+              <div>
+                <div className="font-mono-tabular text-[#00A9A5] font-semibold">Sector 2</div>
+                <div className="text-[#94A3B8] mt-0.5">Mistake & mark proof</div>
+              </div>
+              <div>
+                <div className="font-mono-tabular text-[#F9C846] font-semibold">Sector 3</div>
+                <div className="text-[#94A3B8] mt-0.5">Pit-Stop & Radio Q&A</div>
               </div>
             </div>
-          </div>
+          </motion.div>
         </section>
 
         {/* Core 3-Pillar Workflow */}
         <section id="workflow" className="grid grid-cols-1 md:grid-cols-3 gap-6">
           <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-6 space-y-3">
             <FileSearch className="w-6 h-6 text-[#3B82F6]" />
-            <h2 className="font-display text-base font-semibold text-white">Analyse Your Papers</h2>
+            <h2 className="font-display text-base font-semibold text-white">Analyse Full Exam Papers</h2>
             <p className="text-sm text-[#94A3B8] leading-relaxed">
-              Submit multi-page PDFs or page photos of marked answer sheets, with optional question paper and official marking scheme.
+              Submit multi-page PDFs (25, 45+ pages with zero truncation) or page photos, plus optional question paper and official marking scheme.
             </p>
           </div>
           <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-6 space-y-3">
             <TrendingUp className="w-6 h-6 text-[#00A9A5]" />
             <h2 className="font-display text-base font-semibold text-white">Track Real Progress</h2>
             <p className="text-sm text-[#94A3B8] leading-relaxed">
-              Compare attempts across subjects with honest comparability checks and recurring mistake patterns derived only from your saved history.
+              Compare attempts across subjects with honest comparability checks and recurring mistake patterns derived strictly from your saved history.
             </p>
           </div>
           <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-6 space-y-3">
             <Target className="w-6 h-6 text-[#F9C846]" />
-            <h2 className="font-display text-base font-semibold text-white">Improve Your Strategy</h2>
+            <h2 className="font-display text-base font-semibold text-white">Consult Engineer’s Radio</h2>
             <p className="text-sm text-[#94A3B8] leading-relaxed">
-              Turn every lost mark into 3 to 5 prioritised Pit-Stop practice tasks with measurable outcomes you can tick off as you revise.
+              Turn every lost mark into prioritised Pit-Stop drills and ask your live AI Race Engineer for step-by-step solutions and practice questions.
             </p>
           </div>
         </section>
@@ -177,20 +224,20 @@ const ONBOARDING_STEPS = [
   {
     index: 1,
     title: 'Analyse Your Papers',
-    subtitle: 'Full multi-page PDF & photo intake — or quick Manual Marks Entry',
+    subtitle: 'Resumable large-PDF & photo intake — or quick Manual Marks Entry',
     description:
-      'Upload your marked answer sheet (plus optional question paper and official marking scheme). Pit Wall batches long PDFs in exact page order so no page is silently dropped, extracts question-level evidence, and reconciles every score deterministically.',
+      'Upload your marked answer sheet (plus optional question paper and official marking scheme). Pit Wall streams large scans in 2 MB chunks, batches long PDFs in exact page order so no page is dropped, and reconciles every score deterministically.',
     icon: FileSearch,
     bullets: [
       'Distinguishes visible examiner marks, student-entered marks, AI estimates, and unknown values',
-      'Processes large multi-page PDFs in ordered batches with page references preserved',
+      'Processes 25, 45+ page PDFs in ordered batches with original page references preserved',
       'Transient processing: raw uploads are discarded immediately after validation',
     ],
   },
   {
     index: 2,
     title: 'Diagnose Real Causes',
-    subtitle: 'Evidence-backed mistakes with confidence & confirmation flags',
+    subtitle: 'Evidence-backed mistakes, red-pen annotations & confirmation flags',
     description:
       'Every mistake cites concrete proof from your sheet—whether a calculation slip, formula error, missing key point, or presentation gap—so you never waste study time guessing why marks were deducted.',
     icon: ClipboardCheck,
@@ -202,13 +249,13 @@ const ONBOARDING_STEPS = [
   },
   {
     index: 3,
-    title: 'Execute Your Pit-Stop Strategy',
-    subtitle: 'Prioritised practice plan & honest multi-attempt telemetry',
+    title: 'Pit-Stop Strategy & Engineer’s Radio',
+    subtitle: 'Prioritised practice plan, live AI Race Engineer & multi-attempt telemetry',
     description:
-      'Receive 3 to 5 focused actions ranked by impact, listen to an optional Engineer’s Radio debrief in English or Hindi, and track genuine score improvements across your saved exam history.',
+      'Receive 3 to 5 focused actions ranked by impact, ask Engineer’s Radio step-by-step follow-up questions grounded in your saved reports, and track genuine score improvements over time.',
     icon: Target,
     bullets: [
-      'Interactive Pit-Stop checklist persisted securely to your private Firestore account',
+      'Live Engineer’s Radio chatbot explains lost marks, math steps, and targeted practice problems',
       'Recurring mistake patterns appear only when evidenced across multiple attempts',
       'Like-for-like exam comparability disclosed transparently on every chart',
     ],

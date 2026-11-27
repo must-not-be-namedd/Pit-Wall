@@ -11,8 +11,10 @@ import type {
   SavedExamAttempt,
 } from '../shared/types';
 import { AppShell, type AppRoute } from './components/AppShell';
+import { EngineersRadioChat } from './components/EngineersRadioChat';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { SoundProvider, useSound } from './context/SoundContext';
 import { fetchAnalysisJob } from './lib/apiClient';
 import {
   confirmMistakeItem,
@@ -42,6 +44,7 @@ const ACTIVE_JOB_STORAGE_KEY = 'pitwall_active_job_id';
 
 function PitWallAppContent() {
   const { firebaseUser, profile, authLoading, profileLoading, reloadProfile } = useAuth();
+  const { syncFromProfile } = useSound();
 
   // Support ?autostart=1 to jump past Launch/Welcome straight to Sign-In / App
   const autostart =
@@ -68,6 +71,11 @@ function PitWallAppContent() {
   const [loadingDebrief, setLoadingDebrief] = useState(false);
   const [debriefTab, setDebriefTab] = useState<DebriefTab>('overview');
 
+  // Global Engineer's Radio selected attempt context
+  const [radioAttemptId, setRadioAttemptId] = useState<string>('');
+  const [radioHydratedAttempt, setRadioHydratedAttempt] = useState<HydratedExamAttempt | null>(null);
+  const [loadingRadioAttempt, setLoadingRadioAttempt] = useState(false);
+
   // Progress details cache
   const [mistakesByAttempt, setMistakesByAttempt] = useState<Record<string, ExamMistakeRecord[]>>({});
   const [strategiesByAttempt, setStrategiesByAttempt] = useState<
@@ -76,6 +84,10 @@ function PitWallAppContent() {
   const [loadingProgressDetails, setLoadingProgressDetails] = useState(false);
 
   const isAuthenticatedAndVerified = Boolean(firebaseUser && firebaseUser.emailVerified);
+
+  useEffect(() => {
+    syncFromProfile(profile?.soundEnabled);
+  }, [profile?.soundEnabled, syncFromProfile]);
 
   const refreshAttemptsAndActivity = useCallback(async () => {
     if (!firebaseUser || !firebaseUser.emailVerified) return;
@@ -94,7 +106,7 @@ function PitWallAppContent() {
     }
   }, [firebaseUser]);
 
-  // Hydrate persisted attempts on verified sign-in AND recover any in-flight job across browser refresh
+  // Hydrate persisted attempts on verified sign-in AND recover any in-flight or persistence_failed job across browser refresh
   useEffect(() => {
     if (!isAuthenticatedAndVerified || !profile) return;
     void refreshAttemptsAndActivity();
@@ -115,6 +127,27 @@ function PitWallAppContent() {
         });
     }
   }, [isAuthenticatedAndVerified, profile, refreshAttemptsAndActivity]);
+
+  // Hydrate selected report for global Engineer's Radio view
+  useEffect(() => {
+    if (route !== 'engineers_radio' || !firebaseUser) return;
+    const effectiveId = radioAttemptId || selectedAttempt?.attemptId || attempts[0]?.attemptId || '';
+    if (!effectiveId) {
+      setRadioHydratedAttempt(null);
+      return;
+    }
+    if (radioAttemptId !== effectiveId) {
+      setRadioAttemptId(effectiveId);
+    }
+    if (selectedAttempt?.attemptId === effectiveId) {
+      setRadioHydratedAttempt(selectedAttempt);
+      return;
+    }
+    setLoadingRadioAttempt(true);
+    void getHydratedExamAttempt(firebaseUser.uid, effectiveId)
+      .then((hyd) => setRadioHydratedAttempt(hyd))
+      .finally(() => setLoadingRadioAttempt(false));
+  }, [route, firebaseUser, radioAttemptId, selectedAttempt, attempts]);
 
   // Load subcollection details when entering Progress & Analytics
   useEffect(() => {
@@ -140,6 +173,8 @@ function PitWallAppContent() {
           ? 'debrief_mistakes'
           : initialTab === 'strategy'
           ? 'debrief_strategy'
+          : initialTab === 'radio'
+          ? 'debrief_radio'
           : 'debrief_overview'
       );
       setLoadingDebrief(true);
@@ -203,6 +238,10 @@ function PitWallAppContent() {
     await deleteExamAttempt(firebaseUser.uid, attemptId);
     if (selectedAttempt?.attemptId === attemptId) {
       setSelectedAttempt(null);
+    }
+    if (radioAttemptId === attemptId) {
+      setRadioAttemptId('');
+      setRadioHydratedAttempt(null);
     }
     await refreshAttemptsAndActivity();
   };
@@ -290,6 +329,16 @@ function PitWallAppContent() {
       title: 'Pit-Stop Strategy',
       subtitle: 'Prioritised improvement actions for your next exam',
     },
+    debrief_radio: {
+      title: 'Engineer’s Radio',
+      subtitle: selectedAttempt
+        ? `Personal Academic Race Engineer · ${selectedAttempt.examName}`
+        : 'Personal Academic Race Engineer',
+    },
+    engineers_radio: {
+      title: 'Engineer’s Radio',
+      subtitle: 'Your Personal Academic Race Engineer — report Q&A, step-by-step math & drills',
+    },
     history: {
       title: 'Race History',
       subtitle: 'Saved examination attempts & past debriefs',
@@ -364,7 +413,10 @@ function PitWallAppContent() {
         />
       )}
 
-      {(route === 'debrief_overview' || route === 'debrief_mistakes' || route === 'debrief_strategy') &&
+      {(route === 'debrief_overview' ||
+        route === 'debrief_mistakes' ||
+        route === 'debrief_strategy' ||
+        route === 'debrief_radio') &&
         (loadingDebrief ? (
           <div className="py-16 flex flex-col items-center justify-center gap-3">
             <Loader2 className="w-7 h-7 text-[#3B82F6] animate-spin" />
@@ -372,11 +424,13 @@ function PitWallAppContent() {
               Loading hydrated debrief from Firestore…
             </div>
           </div>
-        ) : selectedAttempt ? (
+        ) : selectedAttempt && firebaseUser ? (
           <DebriefWorkspace
             attempt={selectedAttempt}
+            recentAttempts={attempts}
+            userUid={firebaseUser.uid}
+            profile={profile}
             activeTab={debriefTab}
-            soundEnabled={profile.soundEnabled}
             onChangeTab={(tab) => {
               setDebriefTab(tab);
               setRoute(
@@ -384,6 +438,8 @@ function PitWallAppContent() {
                   ? 'debrief_mistakes'
                   : tab === 'strategy'
                   ? 'debrief_strategy'
+                  : tab === 'radio'
+                  ? 'debrief_radio'
                   : 'debrief_overview'
               );
             }}
@@ -403,6 +459,54 @@ function PitWallAppContent() {
             </button>
           </div>
         ))}
+
+      {route === 'engineers_radio' && firebaseUser && (
+        <div className="space-y-4">
+          {attempts.length > 0 && (
+            <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-white">Grounded Examination Report</div>
+                <div className="text-xs text-[#94A3B8]">
+                  Select which saved attempt Engineer’s Radio should inspect in detail (or choose General History Mode).
+                </div>
+              </div>
+              <select
+                aria-label="Select examination report for Engineer's Radio context"
+                value={radioAttemptId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setRadioAttemptId(val);
+                  if (!val) {
+                    setRadioHydratedAttempt(null);
+                  }
+                }}
+                className="px-3.5 py-2 rounded-lg bg-[#081020] border border-[#1E3254] text-xs sm:text-sm text-white focus:border-[#3B82F6] focus:outline-none"
+              >
+                <option value="">All Saved History Summary (No single paper open)</option>
+                {attempts.map((a) => (
+                  <option key={a.attemptId} value={a.attemptId}>
+                    {a.examName} ({a.subject} · {a.examDate})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {loadingRadioAttempt ? (
+            <div className="py-12 flex flex-col items-center justify-center gap-2">
+              <Loader2 className="w-6 h-6 text-[#3B82F6] animate-spin" />
+              <span className="text-xs text-[#94A3B8]">Loading verified report telemetry…</span>
+            </div>
+          ) : (
+            <EngineersRadioChat
+              userUid={firebaseUser.uid}
+              profile={profile}
+              activeAttempt={radioAttemptId ? radioHydratedAttempt : null}
+              recentAttempts={attempts}
+            />
+          )}
+        </div>
+      )}
 
       {route === 'history' && (
         <HistoryScreen
@@ -432,6 +536,8 @@ function PitWallAppContent() {
             setAttempts([]);
             setDailyActivity([]);
             setSelectedAttempt(null);
+            setRadioAttemptId('');
+            setRadioHydratedAttempt(null);
             void reloadProfile();
           }}
         />
@@ -444,7 +550,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <PitWallAppContent />
+        <SoundProvider>
+          <PitWallAppContent />
+        </SoundProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

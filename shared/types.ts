@@ -49,6 +49,7 @@ export type AnalysisJobState =
   | 'upload_failed'
   | 'analysis_failed'
   | 'validation_failed'
+  | 'persistence_failed'
   | 'cancelled';
 
 export type DocumentRole = 'answer_sheet' | 'question_paper' | 'marking_scheme';
@@ -99,6 +100,21 @@ export interface UploadedFileMeta {
   sha256Prefix?: string;
 }
 
+export interface UploadSessionStatus {
+  uploadId: string;
+  role: DocumentRole;
+  fileName: string;
+  mimeType: string;
+  totalSizeBytes: number;
+  totalChunks: number;
+  chunkSizeBytes: number;
+  receivedChunks: number[];
+  receivedBytes: number;
+  pageCount: number;
+  status: 'uploading' | 'ready' | 'failed' | 'deleted';
+  updatedAt: string;
+}
+
 export interface AttemptSummary {
   subject: string;
   classLevel: ClassLevel;
@@ -131,11 +147,14 @@ export interface ExamSectionRecord {
 export interface ExamQuestionRecord {
   questionId: string;
   questionNumber: string;
+  subquestion?: string | null;
   sectionId: string | null;
   topic: string | null;
   questionText: string | null;
   studentAnswer: string | null;
   expectedAnswer: string | null;
+  examinerAnnotation?: string | null;
+  markingCriteria?: string | null;
   awardedMarks: number | null;
   maximumMarks: number | null;
   marksSource: Exclude<MarksSource, 'mixed'>;
@@ -278,6 +297,7 @@ export interface AnalysisJobResponse {
   ownerUid: string;
   status: AnalysisJobState;
   progress: AnalysisJobProgress;
+  retryCount?: number;
   error?: {
     code: string;
     message: string;
@@ -339,7 +359,10 @@ export interface DiagnosticCheckResult {
   name: string;
   status: DiagnosticStatus;
   latencyMs: number;
+  endpoint?: string;
+  httpStatus?: number;
   detail: string;
+  errorDetails?: string;
   guidance?: string;
   timestamp: string;
 }
@@ -348,4 +371,50 @@ export interface DiagnosticSuiteReport {
   generatedAt: string;
   environment: string;
   checks: DiagnosticCheckResult[];
+}
+
+export interface ModelResolutionStatus {
+  selectedModel: string;
+  source: 'env_override' | 'live_verified' | 'default_auto' | 'fallback_recovery';
+  fallbackChain: string[];
+  verifiedAccessible: boolean;
+  note: string | null;
+  checkedAt: string | null;
+}
+
+export interface RadioChatTurn {
+  id: string;
+  role: 'user' | 'engineer';
+  content: string;
+  createdAt: string;
+  suggestedFollowUps?: string[];
+  groundedAttemptId?: string | null;
+  error?: boolean;
+}
+
+export interface RadioChatRequestPayload {
+  message: string;
+  history: Array<{ role: 'user' | 'engineer'; content: string }>;
+  preferredLanguage?: PreferredLanguage;
+  studentContext?: {
+    displayName?: string;
+    classLevel?: ClassLevel;
+    board?: string;
+    goal?: string | null;
+  };
+  activeAttempt?: HydratedExamAttempt | null;
+  recentAttempts?: SavedExamAttempt[];
+}
+
+export interface RadioChatResponsePayload {
+  ok: boolean;
+  reply: string;
+  modelId: string;
+  suggestedFollowUps: string[];
+  contextSummary: {
+    hasActiveReport: boolean;
+    activeExamName: string | null;
+    historicalAttemptsCount: number;
+  };
+  requestId: string;
 }

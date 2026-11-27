@@ -111,9 +111,9 @@ service cloud.firestore {
         && data.marksSource in ['examiner_visible', 'student_manual_entry', 'ai_estimate', 'mixed', 'unknown']
         && data.inputMode in ['upload', 'manual']
         && data.analysisStatus in [
-          'draft', 'uploading', 'uploaded', 'queued', 'processing',
+          'created', 'draft', 'uploading', 'uploaded', 'queued', 'processing',
           'validating', 'saving', 'completed', 'upload_failed',
-          'analysis_failed', 'validation_failed', 'cancelled'
+          'analysis_failed', 'validation_failed', 'persistence_failed', 'cancelled'
         ]
         && data.analysisVersion is string && data.analysisVersion.size() >= 1 && data.analysisVersion.size() <= 64
         && (!('modelId' in data) || isNullableString(data.modelId, 80))
@@ -159,8 +159,9 @@ service cloud.firestore {
           'marksSource', 'extractionConfidence', 'needsConfirmation', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'questionId', 'ownerUid', 'attemptId', 'questionNumber', 'sectionId',
+          'questionId', 'ownerUid', 'attemptId', 'questionNumber', 'subquestion', 'sectionId',
           'topic', 'questionText', 'studentAnswer', 'expectedAnswer',
+          'examinerAnnotation', 'markingCriteria',
           'awardedMarks', 'maximumMarks', 'marksSource', 'extractionConfidence',
           'evidenceReferences', 'needsConfirmation', 'createdAt'
         ])
@@ -169,11 +170,14 @@ service cloud.firestore {
         && data.ownerUid == userId
         && data.attemptId == attemptId
         && data.questionNumber is string && data.questionNumber.size() >= 1 && data.questionNumber.size() <= 40
+        && (!('subquestion' in data) || isNullableString(data.subquestion, 40))
         && (!('sectionId' in data) || isNullableString(data.sectionId, 128))
         && (!('topic' in data) || isNullableString(data.topic, 120))
         && (!('questionText' in data) || isNullableString(data.questionText, 1000))
         && (!('studentAnswer' in data) || isNullableString(data.studentAnswer, 1500))
         && (!('expectedAnswer' in data) || isNullableString(data.expectedAnswer, 1500))
+        && (!('examinerAnnotation' in data) || isNullableString(data.examinerAnnotation, 650))
+        && (!('markingCriteria' in data) || isNullableString(data.markingCriteria, 650))
         && (!('maximumMarks' in data) || isNullableNumber(data.maximumMarks, 0, 500))
         && (!('awardedMarks' in data) || isNullableNumber(data.awardedMarks, 0, 500))
         && data.marksSource in ['examiner_visible', 'student_manual_entry', 'ai_estimate', 'unknown']
