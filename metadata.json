@@ -1,0 +1,6 @@
+{
+  "name": "Pit Wall",
+  "description": "Your Personal Race Engineer for Exam Preparation — an evidence-based AI examination evaluation and improvement platform for Class 10 and Class 12 students.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
