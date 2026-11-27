@@ -65,6 +65,28 @@
   background-position: 0 0, 0 6px, 6px -6px, -6px 0;
 }
 
+/* Carbon-fiber diagonal micro-weave for F1 steering wheel & pit gantry */
+.pitwall-carbon-weave {
+  background-color: #0b1324;
+  background-image:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
+    linear-gradient(225deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
+    linear-gradient(45deg, rgba(255, 255, 255, 0.025) 25%, transparent 25%),
+    linear-gradient(315deg, rgba(15, 23, 42, 0.45) 25%, #0b1324 25%);
+  background-position: 8px 0, 8px 0, 0 0, 0 0;
+  background-size: 16px 16px;
+}
+
+/* Subtle LCD scanline glass for central MFD screen */
+.pitwall-mfd-glass {
+  background:
+    linear-gradient(180deg, rgba(14, 26, 48, 0.96) 0%, rgba(6, 12, 26, 0.98) 100%);
+  box-shadow:
+    inset 0 0 28px rgba(0, 169, 165, 0.12),
+    inset 0 1px 0 rgba(148, 163, 184, 0.2),
+    0 12px 32px rgba(2, 6, 23, 0.7);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

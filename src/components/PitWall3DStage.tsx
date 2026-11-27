@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Box, EyeOff, Pause, Play, RotateCcw } from 'lucide-react';
+import { Box, EyeOff, Pause, Play, Radio, RotateCcw } from 'lucide-react';
+import type { TelemetryCarCallout } from '../lib/f1SubjectPhrases';
 import { CircuitTrackTelemetrySvg } from './MotorsportMotifs';
 
-export type PitWall3DMode = 'welcome' | 'dashboard' | 'analyzing';
+export type PitWall3DMode = 'welcome' | 'dashboard' | 'analyzing' | 'progress';
 
 const PREF_3D_ENABLED_KEY = 'pitwall_3d_enabled';
 
@@ -312,12 +313,14 @@ export function PitWall3DStage({
   subtitle = 'Drag to orbit · Scroll to zoom · Zero-occlusion academic view',
   accentColor = '#00A9A5',
   heightClass = 'h-72 sm:h-80',
+  callouts,
 }: {
   mode?: PitWall3DMode;
   statusBadge?: string;
   subtitle?: string;
   accentColor?: string;
   heightClass?: string;
+  callouts?: TelemetryCarCallout[];
 }) {
   const prefersReduced =
     typeof window !== 'undefined' &&
@@ -335,13 +338,17 @@ export function PitWall3DStage({
 
   const [paused, setPaused] = useState<boolean>(prefersReduced);
   const [resetNonce, setResetNonce] = useState(0);
+  const [activeCalloutIdx, setActiveCalloutIdx] = useState(0);
+  const [pinnedCallout, setPinnedCallout] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
 
+  const targetAzimuthRef = useRef<number | null>(null);
+
   const orbitStateRef = useRef({
-    azimuth: mode === 'dashboard' ? 0.62 : 0.54,
+    azimuth: mode === 'dashboard' || mode === 'progress' ? 0.62 : 0.54,
     polar: 1.16,
     distance: mode === 'analyzing' ? 5.1 : 5.4,
     isDragging: false,
@@ -349,8 +356,25 @@ export function PitWall3DStage({
     lastY: 0,
   });
 
+  // Gentle auto-cycle across F1 × Subject callouts around the car
+  useEffect(() => {
+    if (!callouts || callouts.length <= 1 || paused || pinnedCallout || prefersReduced) return;
+    const id = window.setInterval(() => {
+      setActiveCalloutIdx((prev) => (prev + 1) % callouts.length);
+    }, 4500);
+    return () => window.clearInterval(id);
+  }, [callouts, paused, pinnedCallout, prefersReduced]);
+
+  const handleSelectCallout = (idx: number, azimuth: number) => {
+    setActiveCalloutIdx(idx);
+    setPinnedCallout(true);
+    targetAzimuthRef.current = azimuth;
+  };
+
   const handleResetCamera = () => {
-    orbitStateRef.current.azimuth = mode === 'dashboard' ? 0.62 : 0.54;
+    targetAzimuthRef.current = null;
+    setPinnedCallout(false);
+    orbitStateRef.current.azimuth = mode === 'dashboard' || mode === 'progress' ? 0.62 : 0.54;
     orbitStateRef.current.polar = 1.16;
     orbitStateRef.current.distance = mode === 'analyzing' ? 5.1 : 5.4;
     setResetNonce((n) => n + 1);
@@ -563,9 +587,17 @@ export function PitWall3DStage({
       const orb = orbitStateRef.current;
 
       if (!pausedRef.current && !orb.isDragging) {
-        orb.azimuth += dt * (mode === 'analyzing' ? 0.36 : 0.14);
+        if (targetAzimuthRef.current !== null) {
+          const diff = targetAzimuthRef.current - orb.azimuth;
+          orb.azimuth += diff * Math.min(1, dt * 4.5);
+          if (Math.abs(diff) < 0.015) {
+            targetAzimuthRef.current = null;
+          }
+        } else {
+          orb.azimuth += dt * (mode === 'analyzing' ? 0.36 : 0.14);
+        }
         for (const w of wheels) {
-          w.rotation.x += dt * (mode === 'analyzing' ? 5.5 : 1.4);
+          w.rotation.x += dt * (mode === 'analyzing' ? 5.5 : 1.6);
         }
         for (const ring of aeroRings) {
           const pulse = 1 + Math.sin(elapsed * 2.2) * 0.03;
@@ -618,6 +650,76 @@ export function PitWall3DStage({
     };
   }, [enabled3D, mode, accentColor, resetNonce]);
 
+  const accentStyles: Record<
+    TelemetryCarCallout['accent'],
+    { border: string; activeBorder: string; dot: string; tag: string }
+  > = {
+    yellow: {
+      border: 'border-[#1E3254] hover:border-[#F9C846]/60',
+      activeBorder: 'border-[#F9C846] bg-[#132240]',
+      dot: 'bg-[#F9C846]',
+      tag: 'text-[#F9C846]',
+    },
+    cyan: {
+      border: 'border-[#1E3254] hover:border-[#22D3EE]/60',
+      activeBorder: 'border-[#22D3EE] bg-[#102744]',
+      dot: 'bg-[#22D3EE]',
+      tag: 'text-[#22D3EE]',
+    },
+    blue: {
+      border: 'border-[#1E3254] hover:border-[#3B82F6]/60',
+      activeBorder: 'border-[#3B82F6] bg-[#102549]',
+      dot: 'bg-[#3B82F6]',
+      tag: 'text-[#60A5FA]',
+    },
+    silver: {
+      border: 'border-[#1E3254] hover:border-[#CBD5E1]/50',
+      activeBorder: 'border-[#CBD5E1]/80 bg-[#12223E]',
+      dot: 'bg-[#CBD5E1]',
+      tag: 'text-[#CBD5E1]',
+    },
+  };
+
+  const activeCallout =
+    callouts && callouts.length > 0 ? callouts[activeCalloutIdx % callouts.length] : null;
+  const leftCallouts = callouts ? callouts.slice(0, 2) : [];
+  const rightCallouts = callouts ? callouts.slice(2, 4) : [];
+
+  const renderCalloutCard = (item: TelemetryCarCallout, globalIdx: number) => {
+    const isActive = activeCallout?.id === item.id;
+    const style = accentStyles[item.accent];
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => handleSelectCallout(globalIdx, item.cameraAzimuth)}
+        onMouseEnter={() => handleSelectCallout(globalIdx, item.cameraAzimuth)}
+        className={`w-full text-left rounded-xl p-3 border transition-all ${
+          isActive ? style.activeBorder : `bg-[#0B162B]/95 ${style.border}`
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 mb-1.5">
+          <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[10px] tracking-wider text-[#94A3B8]">
+            <span className={`w-1.5 h-1.5 rounded-full ${style.dot}`} />
+            {item.zoneLabel}
+          </span>
+          <span className={`font-mono-tabular text-[10px] font-bold ${style.tag}`}>
+            {item.metricBadge}
+          </span>
+        </div>
+        <p className="text-xs font-medium text-[#E6EBF5] leading-snug">{item.phrase}</p>
+        <div className="mt-1.5 flex items-center justify-between gap-2">
+          <span className="px-1.5 py-0.5 rounded bg-[#070E1C] border border-[#1E3254] font-mono-tabular text-[9px] text-[#CBD5E1]">
+            {item.sectorTag}
+          </span>
+          <span className="font-mono-tabular text-[9px] text-[#64748B]">
+            {item.source === 'history' ? 'TELEMETRY' : 'GRID BRIEF'}
+          </span>
+        </div>
+      </button>
+    );
+  };
+
   // Accessible 2D Static Telemetry Fallback when 3D is disabled or reduced-motion preferred
   if (!enabled3D) {
     return (
@@ -638,15 +740,17 @@ export function PitWall3DStage({
           )}
         </div>
         <CircuitTrackTelemetrySvg className="w-full h-auto max-h-56 mx-auto" />
-        <p className="text-[11px] text-[#94A3B8] text-center">
-          Static 2D telemetry mode active (zero WebGL overhead; full examination workflow available).
-        </p>
+        {callouts && callouts.length > 0 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {callouts.map((c, idx) => renderCalloutCard(c, idx))}
+          </div>
+        )}
       </div>
     );
   }
 
   return (
-    <div className="relative rounded-xl overflow-hidden bg-[#070F1F] border border-[#1E3254] select-none">
+    <div className="relative rounded-2xl overflow-hidden bg-[#070F1F] border border-[#1E3254] select-none">
       {/* Top Non-Occluding Status & Accessibility Controls Bar */}
       <div className="px-4 py-2.5 bg-[#0A1326]/95 border-b border-[#1E3254] flex flex-wrap items-center justify-between gap-2 z-10 relative">
         <div className="flex items-center gap-2 min-w-0">
@@ -692,13 +796,49 @@ export function PitWall3DStage({
         </div>
       </div>
 
-      {/* Contained WebGL Viewport — Strictly Bounded, Zero Occlusion of App Controls */}
-      <div
-        ref={containerRef}
-        role="img"
-        aria-label="Interactive 3D Formula 1 Pit Wall telemetry car model. Use controls above to pause, reset camera, or switch to 2D."
-        className={`w-full ${heightClass} cursor-grab active:cursor-grabbing`}
-      />
+      {/* Main Stage: Optional Flanking F1 × Subject Callout HUD around the 3D Car */}
+      {callouts && callouts.length > 0 ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 items-stretch bg-[#070F1F]">
+          {/* Left Flank Callouts */}
+          <div className="lg:col-span-3 p-3 flex flex-col justify-center gap-2.5 border-b lg:border-b-0 lg:border-r border-[#1E3254]/70 bg-[#081122]/80 order-2 lg:order-1">
+            {leftCallouts.map((c, idx) => renderCalloutCard(c, idx))}
+          </div>
+
+          {/* Center 3D Car Viewport + Live Active Radio Callout Pill */}
+          <div className="lg:col-span-6 relative order-1 lg:order-2">
+            <div
+              ref={containerRef}
+              role="img"
+              aria-label="Interactive 3D Formula 1 Pit Wall telemetry car surrounded by subject race-engineering callouts."
+              className={`w-full ${heightClass} cursor-grab active:cursor-grabbing`}
+            />
+            {activeCallout && (
+              <div className="pointer-events-none absolute bottom-3 inset-x-3 flex justify-center">
+                <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#081020]/90 backdrop-blur border border-[#2D68BA]/60 shadow-lg max-w-full">
+                  <Radio className="w-3.5 h-3.5 text-[#F9C846] shrink-0" />
+                  <span className="font-mono-tabular text-[11px] text-[#22D3EE] font-bold shrink-0">
+                    {activeCallout.sectorTag}
+                  </span>
+                  <span className="text-xs text-white truncate">{activeCallout.phrase}</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Right Flank Callouts */}
+          <div className="lg:col-span-3 p-3 flex flex-col justify-center gap-2.5 border-t lg:border-t-0 lg:border-l border-[#1E3254]/70 bg-[#081122]/80 order-3">
+            {rightCallouts.map((c, idx) => renderCalloutCard(c, idx + 2))}
+          </div>
+        </div>
+      ) : (
+        /* Standalone Contained WebGL Viewport */
+        <div
+          ref={containerRef}
+          role="img"
+          aria-label="Interactive 3D Formula 1 Pit Wall telemetry car model. Use controls above to pause, reset camera, or switch to 2D."
+          className={`w-full ${heightClass} cursor-grab active:cursor-grabbing`}
+        />
+      )}
 
       <div className="px-4 py-2 bg-[#0A1326]/95 border-t border-[#1E3254] flex items-center justify-between gap-2 text-[11px] text-[#94A3B8]">
         <span className="truncate">{subtitle}</span>

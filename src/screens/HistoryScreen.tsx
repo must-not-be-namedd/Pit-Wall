@@ -170,7 +170,25 @@ export function HistoryScreen({
                           : `Unknown / ${summary.maximumMarks}`}
                       </td>
                       <td className="py-3.5 px-4 text-right font-mono-tabular font-bold text-[#F9C846] whitespace-nowrap">
-                        {summary.percentage !== null ? `${summary.percentage}%` : '—'}
+                        {summary.percentage !== null ? (
+                          <div className="inline-flex flex-col items-end gap-1">
+                            <span>{summary.percentage}%</span>
+                            <div className="w-16 h-1.5 rounded-full bg-[#081020] overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  summary.percentage >= 80
+                                    ? 'bg-[#00A9A5]'
+                                    : summary.percentage >= 60
+                                    ? 'bg-[#3B82F6]'
+                                    : 'bg-[#F9C846]'
+                                }`}
+                                style={{ width: `${Math.max(5, summary.percentage)}%` }}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
                         {confirming ? (

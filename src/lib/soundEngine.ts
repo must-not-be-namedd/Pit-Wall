@@ -14,7 +14,11 @@ export type SoundCueType =
   | 'radio_ptt'
   | 'transition'
   | 'alert'
-  | 'analysis_complete';
+  | 'analysis_complete'
+  | 'steering_click'
+  | 'box_box_call'
+  | 'wheel_gun'
+  | 'pit_release';
 
 const STORAGE_ENABLED_KEY = 'pitwall_sound_enabled';
 const STORAGE_VOLUME_KEY = 'pitwall_sound_volume';
@@ -231,8 +235,205 @@ export function triggerPitWallSound(
         });
         break;
       }
+
+      case 'steering_click': {
+        // Tactile F1 carbon steering-wheel rotary detent click
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(1450, t);
+        osc.frequency.exponentialRampToValueAtTime(420, t + 0.032);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.exponentialRampToValueAtTime(0.09, t + 0.004);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.038);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(t);
+        osc.stop(t + 0.042);
+        break;
+      }
+
+      case 'box_box_call': {
+        // Authentic F1 "BOX! BOX! BOX!" pit-wall radio triple-cadence + pit-limiter downshift hum
+        const pulses = [0, 0.24, 0.48];
+        pulses.forEach((offset) => {
+          // Two-tone intercom chirp per "BOX" call
+          const freqs = [932.33, 1244.51]; // Bb5 -> Eb6 crisp race radio beep
+          freqs.forEach((f, i) => {
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = 'triangle';
+            const onset = t + offset + i * 0.055;
+            osc.frequency.setValueAtTime(f, onset);
+            g.gain.setValueAtTime(0.001, onset);
+            g.gain.exponentialRampToValueAtTime(0.085, onset + 0.012);
+            g.gain.exponentialRampToValueAtTime(0.001, onset + 0.065);
+            osc.connect(g);
+            g.connect(master);
+            osc.start(onset);
+            osc.stop(onset + 0.072);
+          });
+        });
+
+        // Subtle pit-lane speed limiter rev-down hum underneath
+        const limiterFilter = ctx.createBiquadFilter();
+        limiterFilter.type = 'lowpass';
+        limiterFilter.frequency.setValueAtTime(480, t);
+        limiterFilter.frequency.exponentialRampToValueAtTime(180, t + 0.85);
+        limiterFilter.connect(master);
+
+        const eng = ctx.createOscillator();
+        const engGain = ctx.createGain();
+        eng.type = 'sawtooth';
+        eng.frequency.setValueAtTime(195, t);
+        eng.frequency.exponentialRampToValueAtTime(92, t + 0.82);
+        engGain.gain.setValueAtTime(0.001, t);
+        engGain.gain.exponentialRampToValueAtTime(0.055, t + 0.12);
+        engGain.gain.exponentialRampToValueAtTime(0.001, t + 0.86);
+        eng.connect(engGain);
+        engGain.connect(limiterFilter);
+        eng.start(t);
+        eng.stop(t + 0.88);
+        break;
+      }
+
+      case 'wheel_gun': {
+        // High-RPM F1 pneumatic wheel-gun "BZZZT-CLACK!" (filtered noise + screaming turbine zip + torque lock)
+        const duration = 0.28;
+        const bufferSize = Math.floor(ctx.sampleRate * duration);
+        const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+        const data = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i += 1) {
+          data[i] = (Math.random() * 2 - 1) * 0.7;
+        }
+        const noise = ctx.createBufferSource();
+        noise.buffer = noiseBuffer;
+
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(1100, t);
+        bp.frequency.exponentialRampToValueAtTime(2900, t + 0.14);
+        bp.frequency.exponentialRampToValueAtTime(1600, t + 0.26);
+        bp.Q.value = 3.2;
+
+        const noiseGain = ctx.createGain();
+        noiseGain.gain.setValueAtTime(0.001, t);
+        noiseGain.gain.exponentialRampToValueAtTime(0.11, t + 0.025);
+        noiseGain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+        noise.connect(bp);
+        bp.connect(noiseGain);
+        noiseGain.connect(master);
+        noise.start(t);
+
+        // High-pitched pneumatic turbine whine
+        const zip = ctx.createOscillator();
+        const zipGain = ctx.createGain();
+        zip.type = 'sawtooth';
+        zip.frequency.setValueAtTime(620, t);
+        zip.frequency.exponentialRampToValueAtTime(1860, t + 0.13);
+        zip.frequency.exponentialRampToValueAtTime(980, t + 0.22);
+        zipGain.gain.setValueAtTime(0.001, t);
+        zipGain.gain.exponentialRampToValueAtTime(0.055, t + 0.02);
+        zipGain.gain.exponentialRampToValueAtTime(0.001, t + 0.23);
+        zip.connect(zipGain);
+        zipGain.connect(master);
+        zip.start(t);
+        zip.stop(t + 0.24);
+
+        // Crisp metallic torque-lock clack at 0.22s
+        const clack = ctx.createOscillator();
+        const clackGain = ctx.createGain();
+        clack.type = 'square';
+        clack.frequency.setValueAtTime(310, t + 0.21);
+        clack.frequency.exponentialRampToValueAtTime(120, t + 0.26);
+        clackGain.gain.setValueAtTime(0.001, t + 0.21);
+        clackGain.gain.exponentialRampToValueAtTime(0.09, t + 0.218);
+        clackGain.gain.exponentialRampToValueAtTime(0.001, t + 0.27);
+        clack.connect(clackGain);
+        clackGain.connect(master);
+        clack.start(t + 0.21);
+        clack.stop(t + 0.28);
+        break;
+      }
+
+      case 'pit_release': {
+        // Jack-drop thud + Green-Light release chime + hybrid power-unit exit launch!
+        const thud = ctx.createOscillator();
+        const thudGain = ctx.createGain();
+        thud.type = 'sine';
+        thud.frequency.setValueAtTime(115, t);
+        thud.frequency.exponentialRampToValueAtTime(42, t + 0.11);
+        thudGain.gain.setValueAtTime(0.14, t);
+        thudGain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+        thud.connect(thudGain);
+        thudGain.connect(master);
+        thud.start(t);
+        thud.stop(t + 0.13);
+
+        // Green light ascending fanfare pips
+        const greenNotes = [659.25, 987.77, 1318.51]; // E5 -> B5 -> E6
+        greenNotes.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'sine';
+          const onset = t + 0.1 + idx * 0.065;
+          osc.frequency.setValueAtTime(freq, onset);
+          g.gain.setValueAtTime(0.001, onset);
+          g.gain.exponentialRampToValueAtTime(0.08, onset + 0.018);
+          g.gain.exponentialRampToValueAtTime(0.001, onset + 0.28);
+          osc.connect(g);
+          g.connect(master);
+          osc.start(onset);
+          osc.stop(onset + 0.3);
+        });
+
+        // Pit-exit acceleration sweep
+        const revFilter = ctx.createBiquadFilter();
+        revFilter.type = 'lowpass';
+        revFilter.frequency.setValueAtTime(220, t + 0.14);
+        revFilter.frequency.exponentialRampToValueAtTime(1100, t + 0.72);
+        revFilter.connect(master);
+
+        const rev = ctx.createOscillator();
+        const revGain = ctx.createGain();
+        rev.type = 'sawtooth';
+        rev.frequency.setValueAtTime(88, t + 0.14);
+        rev.frequency.exponentialRampToValueAtTime(275, t + 0.72);
+        revGain.gain.setValueAtTime(0.001, t + 0.14);
+        revGain.gain.exponentialRampToValueAtTime(0.075, t + 0.26);
+        revGain.gain.exponentialRampToValueAtTime(0.001, t + 0.8);
+        rev.connect(revGain);
+        revGain.connect(revFilter);
+        rev.start(t + 0.14);
+        rev.stop(t + 0.82);
+        break;
+      }
     }
   } catch {
     // Ignore blocked Web Audio contexts gracefully
+  }
+}
+
+/**
+ * Optional radio voice callout ("Box! Box! Box!") using browser Web Speech API
+ * when the user explicitly clicks the Pit-Stop trigger and sound is enabled.
+ */
+export function speakBoxBoxCallout(options?: { enabled?: boolean; volume?: number; text?: string }): void {
+  const stored = getStoredSoundPreferences();
+  const enabled = options?.enabled ?? stored.enabled;
+  const volume = Math.max(0, Math.min(1, options?.volume ?? stored.volume));
+  if (!enabled || volume <= 0.01) return;
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(options?.text || 'Box, box, box!');
+    utter.lang = 'en-GB';
+    utter.rate = 1.18;
+    utter.pitch = 0.95;
+    utter.volume = Math.min(1, volume * 0.9);
+    window.speechSynthesis.speak(utter);
+  } catch {
+    // Ignore speech synthesis errors gracefully
   }
 }

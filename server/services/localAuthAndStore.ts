@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { validateEmailAddress } from '../../shared/emailValidation';
 import { ensureAttemptSummary } from '../../shared/reconciliation';
 import type {
   DailyActivityRecord,
@@ -189,11 +190,15 @@ export function registerLocalAccount(params: {
   email: string;
   password: string;
 }): { token: string; user: { uid: string; email: string; displayName: string; emailVerified: true } } {
-  const email = params.email.trim().toLowerCase();
-  const displayName = params.name.trim() || email.split('@')[0] || 'Student';
-  if (!email || !email.includes('@')) {
-    throw Object.assign(new Error('Enter a valid email address.'), { statusCode: 400, code: 'INVALID_EMAIL' });
+  const emailCheck = validateEmailAddress(params.email);
+  if (!emailCheck.valid) {
+    throw Object.assign(new Error(emailCheck.error || 'Enter a valid email address.'), {
+      statusCode: 400,
+      code: 'INVALID_EMAIL',
+    });
   }
+  const email = emailCheck.normalized;
+  const displayName = params.name.trim() || email.split('@')[0] || 'Student';
   if (params.password.length < 6) {
     throw Object.assign(new Error('Password must be at least 6 characters.'), {
       statusCode: 400,
@@ -232,9 +237,16 @@ export function loginLocalAccount(params: {
   email: string;
   password: string;
 }): { token: string; user: { uid: string; email: string; displayName: string; emailVerified: true } } {
-  const email = params.email.trim().toLowerCase();
+  const emailCheck = validateEmailAddress(params.email);
+  const email = emailCheck.normalized;
   const accounts = loadAccounts();
   const existing = accounts.find((a) => a.email === email);
+  if (!existing && !emailCheck.valid) {
+    throw Object.assign(new Error(emailCheck.error || 'Enter a valid email address.'), {
+      statusCode: 400,
+      code: 'INVALID_EMAIL',
+    });
+  }
   if (!existing) {
     throw Object.assign(
       new Error('No local account found for this email yet. Switch to Sign Up to create it in one step.'),

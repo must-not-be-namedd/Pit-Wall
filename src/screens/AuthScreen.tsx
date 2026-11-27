@@ -10,6 +10,7 @@ import {
   RefreshCw,
   User as UserIcon,
 } from 'lucide-react';
+import { validateEmailAddress } from '../../shared/emailValidation';
 import { PitWallLogo } from '../components/MotorsportMotifs';
 import { useAuth } from '../context/AuthContext';
 
@@ -37,6 +38,14 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [emailTouched, setEmailTouched] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const emailValidation = validateEmailAddress(email);
+  const showInlineEmailError =
+    email.trim().length > 0 &&
+    !emailValidation.valid &&
+    (emailTouched || (email.includes('@') && email.split('@')[1]?.includes('.')));
 
   // If signed in with email/password but email is not verified yet, show clear verification screen
   if (firebaseUser && !firebaseUser.emailVerified) {
@@ -118,22 +127,30 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     clearAuthError();
+    setLocalError(null);
     setInfoMessage(null);
-    if (!email.trim()) return;
+    setEmailTouched(true);
+
+    const check = validateEmailAddress(email);
+    if (!check.valid) {
+      setLocalError(check.error || 'Please enter a valid email address.');
+      return;
+    }
 
     setBusy(true);
     try {
       if (mode === 'reset') {
-        await sendResetEmail(email);
+        await sendResetEmail(check.normalized);
         setInfoMessage('Password reset email sent if an account exists for this address.');
         setMode('login');
       } else if (mode === 'signup') {
         if (password.length < 6) {
-          throw new Error('Password must be at least 6 characters.');
+          setLocalError('Password must be at least 6 characters.');
+          return;
         }
-        await registerWithEmail(name, email, password);
+        await registerWithEmail(name, check.normalized, password);
       } else {
-        await signInWithEmail(email, password);
+        await signInWithEmail(check.normalized, password);
       }
     } catch {
       // Handled via authError state
@@ -277,14 +294,14 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
             </div>
           )}
 
-          {authError && (
+          {(localError || authError) && (
             <div role="alert" className="p-3 rounded-lg bg-red-500/15 border border-red-500/40 text-xs text-red-200 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{authError}</span>
+              <span>{localError || authError}</span>
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
             {mode === 'signup' && (
               <div>
                 <label htmlFor="auth-name" className="block text-xs font-medium text-[#94A3B8] mb-1.5">
@@ -316,12 +333,41 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
                   type="email"
                   required
                   autoComplete="email"
+                  aria-invalid={showInlineEmailError}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="student@example.com"
-                  className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-[#081020] border border-[#1E3254] text-sm text-white placeholder-[#64748B] focus:border-[#3B82F6] focus:outline-none"
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    setLocalError(null);
+                  }}
+                  onBlur={() => setEmailTouched(true)}
+                  placeholder="student@gmail.com"
+                  className={`w-full pl-10 pr-4 py-2.5 rounded-lg bg-[#081020] border text-sm text-white placeholder-[#64748B] focus:outline-none ${
+                    showInlineEmailError
+                      ? 'border-[#F9C846] focus:border-[#F9C846]'
+                      : 'border-[#1E3254] focus:border-[#3B82F6]'
+                  }`}
                 />
               </div>
+              {showInlineEmailError && (
+                <div className="mt-2 p-2.5 rounded-lg bg-[#F9C846]/10 border border-[#F9C846]/40 text-xs text-[#FDE68A] space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-3.5 h-3.5 text-[#F9C846] shrink-0 mt-0.5" />
+                    <span>{emailValidation.error}</span>
+                  </div>
+                  {emailValidation.suggestion && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmail(emailValidation.suggestion!);
+                        setLocalError(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#F9C846] hover:bg-[#FBD46D] text-[#081020] text-[11px] font-bold transition-colors"
+                    >
+                      Fix typo → {emailValidation.suggestion}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {mode !== 'reset' && (

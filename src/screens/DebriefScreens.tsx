@@ -3,17 +3,14 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookOpen,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Circle,
   ClipboardCheck,
   Info,
   Radio,
   ShieldCheck,
   Square,
   Volume2,
-  Wrench,
 } from 'lucide-react';
 import { ensureAttemptSummary, MISTAKE_CATEGORY_LABELS } from '../../shared/reconciliation';
 import type {
@@ -25,6 +22,7 @@ import type {
 } from '../../shared/types';
 import { EngineersRadioChat } from '../components/EngineersRadioChat';
 import { ScoreRingSvg } from '../components/MotorsportMotifs';
+import { PitStopStrategyBoard } from '../components/PitStopStrategyBoard';
 import { useSound } from '../context/SoundContext';
 import { isSpeechSupported, speakRadioDebrief, stopRadioDebrief } from '../lib/radioAudio';
 
@@ -226,14 +224,9 @@ export function DebriefWorkspace({
       )}
 
       {activeTab === 'strategy' && (
-        <PitStopStrategyView
+        <PitStopStrategyBoard
           attempt={attempt}
-          onToggleStrategy={async (id, completed) => {
-            await onToggleStrategy(id, completed);
-            if (completed) {
-              playCue('confirm');
-            }
-          }}
+          onToggleStrategy={onToggleStrategy}
           onOpenRadio={() => onChangeTab('radio')}
         />
       )}
@@ -800,152 +793,6 @@ function MistakeAnalysisView({
             ))}
           </div>
         </section>
-      )}
-    </div>
-  );
-}
-
-// =============================================================================
-// Screen 11: Pit-Stop Strategy
-// =============================================================================
-function PitStopStrategyView({
-  attempt,
-  onToggleStrategy,
-  onOpenRadio,
-}: {
-  attempt: HydratedExamAttempt;
-  onToggleStrategy: (strategyId: string, completed: boolean) => Promise<void>;
-  onOpenRadio: () => void;
-}) {
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const completedCount = attempt.strategies.filter((s) => s.completed).length;
-
-  return (
-    <div className="space-y-6">
-      <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <Wrench className="w-5 h-5 text-[#F9C846]" />
-          <div>
-            <h3 className="font-display text-base font-semibold text-white">Your Pit-Stop Strategy</h3>
-            <p className="text-xs text-[#94A3B8] mt-0.5">
-              Prioritised, measurable actions derived from your actual examination findings. Tick off each drill as you complete it.
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="font-mono-tabular text-xs text-[#22D3EE]">
-            {completedCount} / {attempt.strategies.length} completed
-          </span>
-          <button
-            type="button"
-            onClick={onOpenRadio}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#081020] hover:bg-[#12213C] border border-[#1E3254] text-xs font-semibold text-[#22D3EE]"
-          >
-            <Radio className="w-3.5 h-3.5" />
-            Practice with Engineer’s Radio
-          </button>
-        </div>
-      </div>
-
-      {attempt.strategies.length === 0 ? (
-        <div className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-8 text-center text-sm text-[#94A3B8]">
-          No strategies were generated for this attempt.
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {attempt.strategies.map((st, idx) => {
-            const num = String(idx + 1).padStart(2, '0');
-            return (
-              <div
-                key={st.strategyId}
-                className={`rounded-xl border p-5 sm:p-6 transition-colors ${
-                  st.completed
-                    ? 'bg-[#0A1326] border-[#00A9A5]/50'
-                    : 'bg-[#0E1A30] border-[#1E3254]'
-                }`}
-              >
-                <div className="flex items-start gap-4">
-                  <div
-                    className={`w-10 h-10 rounded-lg border flex items-center justify-center font-display text-sm font-bold shrink-0 ${
-                      st.completed
-                        ? 'bg-[#00A9A5]/15 border-[#00A9A5] text-[#00A9A5]'
-                        : 'bg-[#102A56] border-[#2D68BA] text-[#F9C846]'
-                    }`}
-                  >
-                    {num}
-                  </div>
-
-                  <div className="flex-1 min-w-0 space-y-3">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <h4
-                          className={`font-display text-base font-semibold ${
-                            st.completed ? 'line-through text-[#94A3B8]' : 'text-white'
-                          }`}
-                        >
-                          {st.title}
-                        </h4>
-                        <p className="text-sm text-[#E6EBF5] mt-1">{st.action}</p>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={busyId === st.strategyId}
-                        onClick={async () => {
-                          setBusyId(st.strategyId);
-                          try {
-                            await onToggleStrategy(st.strategyId, !st.completed);
-                          } finally {
-                            setBusyId(null);
-                          }
-                        }}
-                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors shrink-0 ${
-                          st.completed
-                            ? 'bg-[#00A9A5]/15 border-[#00A9A5] text-[#00A9A5]'
-                            : 'bg-[#12213C] hover:bg-[#193058] border-[#1E3254] text-white'
-                        }`}
-                      >
-                        {st.completed ? (
-                          <>
-                            <CheckCircle2 className="w-4 h-4" />
-                            Completed
-                          </>
-                        ) : (
-                          <>
-                            <Circle className="w-4 h-4 text-[#94A3B8]" />
-                            Mark Done
-                          </>
-                        )}
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-[#1E3254] text-xs">
-                      <div>
-                        <span className="font-semibold text-[#94A3B8]">Why It Matters: </span>
-                        <span className="text-[#CBD5E1]">{st.reason}</span>
-                        {st.supportingEvidence && (
-                          <div className="mt-1 text-[#64748B]">
-                            Evidence: {st.supportingEvidence}
-                          </div>
-                        )}
-                      </div>
-                      <div className="space-y-1.5">
-                        <div>
-                          <span className="font-semibold text-[#22D3EE]">Practice Target: </span>
-                          <span className="text-[#E6EBF5]">{st.practiceActivity}</span>
-                        </div>
-                        <div>
-                          <span className="font-semibold text-[#F9C846]">Expected Outcome: </span>
-                          <span className="text-[#CBD5E1]">{st.expectedOutcome}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
       )}
     </div>
   );

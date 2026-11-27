@@ -303,11 +303,11 @@ function PitWallAppContent() {
     profile_setup: { title: 'Student Profile', subtitle: '' },
     dashboard: {
       title: 'Race Control',
-      subtitle: 'Performance home & recent examination telemetry',
+      subtitle: 'F1 Steering Wheel Cockpit · Live Telemetry',
     },
     exam_setup: {
       title: 'Prepare Your Lap',
-      subtitle: 'Configure examination metadata and input mode',
+      subtitle: 'Exam setup & input mode',
     },
     exam_upload: {
       title: draftInputMode === 'manual' ? 'Manual Marks Entry' : 'Upload Exam Papers',
@@ -315,41 +315,41 @@ function PitWallAppContent() {
     },
     live_analysis: {
       title: 'Live AI Analysis',
-      subtitle: 'Truthful server-side extraction, validation & reconciliation',
+      subtitle: 'Server-side extraction & mark reconciliation',
     },
     debrief_overview: {
-      title: 'Race Debrief — Performance Overview',
+      title: 'Race Debrief',
       subtitle: selectedAttempt ? `${selectedAttempt.subject} · ${selectedAttempt.examDate}` : '',
     },
     debrief_mistakes: {
       title: 'Mistake Analysis',
-      subtitle: 'Evidence-backed diagnosis, confidence & corrections',
+      subtitle: 'Evidence-backed diagnosis & fixes',
     },
     debrief_strategy: {
       title: 'Pit-Stop Strategy',
-      subtitle: 'Prioritised improvement actions for your next exam',
+      subtitle: 'BOX! BOX! BOX! · Interactive drill sequence',
     },
     debrief_radio: {
       title: 'Engineer’s Radio',
       subtitle: selectedAttempt
-        ? `Personal Academic Race Engineer · ${selectedAttempt.examName}`
-        : 'Personal Academic Race Engineer',
+        ? `Live Race Engineer · ${selectedAttempt.examName}`
+        : 'Live Race Engineer',
     },
     engineers_radio: {
       title: 'Engineer’s Radio',
-      subtitle: 'Your Personal Academic Race Engineer — report Q&A, step-by-step math & drills',
+      subtitle: 'Live AI Race Engineer · Q&A & drills',
     },
     history: {
       title: 'Race History',
-      subtitle: 'Saved examination attempts & past debriefs',
+      subtitle: 'Saved laps & debrief archive',
     },
     progress: {
-      title: 'Progress & Analytics',
-      subtitle: 'Verified subject trends, recurring mistakes & comparability',
+      title: 'Progress & Telemetry',
+      subtitle: '3D Aero Bay · Trends & recurring flags',
     },
     settings: {
       title: 'Profile & Settings',
-      subtitle: 'Preferences, privacy controls & developer diagnostics',
+      subtitle: 'Preferences, privacy & diagnostics',
     },
   };
 
@@ -520,6 +520,7 @@ function PitWallAppContent() {
 
       {route === 'progress' && (
         <ProgressScreen
+          profile={profile}
           attempts={attempts}
           mistakesByAttempt={mistakesByAttempt}
           strategiesByAttempt={strategiesByAttempt}
