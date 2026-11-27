@@ -139,6 +139,10 @@ export function EngineersRadioChat({
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const streamingTextRef = useRef<string>('');
+  const manualStopHandledRef = useRef<boolean>(false);
+
+  const isRadioActive = streaming || speakingTurnId !== null;
 
   // Reload isolated session history when switching attempts or users
   useEffect(() => {
@@ -237,6 +241,8 @@ export function EngineersRadioChat({
     setTurns((prev) => [...prev, userTurn]);
     setStreaming(true);
     setStreamingText('');
+    streamingTextRef.current = '';
+    manualStopHandledRef.current = false;
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -259,16 +265,21 @@ export function EngineersRadioChat({
         },
         signal: controller.signal,
         onMeta: (meta) => {
+          if (controller.signal.aborted) return;
           setActiveModel(meta.modelId);
           if (meta.suggestedFollowUps.length > 0) {
             setFollowUpChips(meta.suggestedFollowUps);
           }
         },
         onDelta: (delta) => {
+          if (controller.signal.aborted) return;
           accumulated += delta;
+          streamingTextRef.current = accumulated;
           setStreamingText(accumulated);
         },
       });
+
+      if (controller.signal.aborted || manualStopHandledRef.current) return;
 
       const finalContent = (result.fullText || accumulated).trim();
       if (finalContent) {
@@ -287,14 +298,14 @@ export function EngineersRadioChat({
         playCue('confirm');
       }
     } catch (err) {
-      if (controller.signal.aborted) {
-        if (accumulated.trim()) {
+      if (controller.signal.aborted || manualStopHandledRef.current) {
+        if (!manualStopHandledRef.current && accumulated.trim()) {
           setTurns((prev) => [
             ...prev,
             {
               id: `e_stop_${Date.now()}`,
               role: 'engineer',
-              content: `${accumulated.trim()}\n\n*(Transmission stopped by student)*`,
+              content: `${accumulated.trim()}\n\n*(Transmission stopped)*`,
               createdAt: new Date().toISOString(),
               groundedAttemptId: activeAttempt?.attemptId ?? null,
             },
@@ -310,12 +321,39 @@ export function EngineersRadioChat({
     } finally {
       setStreaming(false);
       setStreamingText('');
+      streamingTextRef.current = '';
       abortRef.current = null;
     }
   };
 
-  const handleStop = () => {
-    abortRef.current?.abort();
+  const handleStopRadio = () => {
+    // 1. Immediately kill any active speech playback
+    stopRadioDebrief();
+    setSpeakingTurnId(null);
+
+    // 2. Immediately abort any active SSE stream and commit partial text cleanly without waiting
+    if (streaming || abortRef.current) {
+      manualStopHandledRef.current = true;
+      const partial = streamingTextRef.current.trim();
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setStreaming(false);
+      setStreamingText('');
+      streamingTextRef.current = '';
+      if (partial) {
+        setTurns((prev) => [
+          ...prev,
+          {
+            id: `e_stop_${Date.now()}`,
+            role: 'engineer',
+            content: `${partial}\n\n*(Radio transmission stopped)*`,
+            createdAt: new Date().toISOString(),
+            groundedAttemptId: activeAttempt?.attemptId ?? null,
+          },
+        ]);
+      }
+    }
+    playCue('steering_click');
   };
 
   const handleRetryLast = () => {
@@ -392,23 +430,37 @@ export function EngineersRadioChat({
               {activeModel}
             </span>
           )}
+          {/* Always-visible Stop Radio control — instantly halts active stream & voice audio */}
+          <button
+            type="button"
+            onClick={handleStopRadio}
+            disabled={!isRadioActive}
+            aria-label="Stop Radio transmission and voice audio"
+            title={isRadioActive ? 'Stop Radio immediately' : 'Radio idle'}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+              isRadioActive
+                ? 'bg-[#F9C846] hover:bg-[#FBD46D] border-[#F9C846] text-[#081020] shadow-[0_0_12px_rgba(249,200,70,0.3)]'
+                : 'bg-[#081020] border-[#1E3254] text-[#64748B] opacity-60 cursor-not-allowed'
+            }`}
+          >
+            <Square className="w-3 h-3 fill-current" />
+            <span>Stop Radio</span>
+          </button>
           {turns.length > 0 && (
             <button
               type="button"
-              disabled={streaming}
               onClick={() => {
-                stopRadioDebrief();
-                setSpeakingTurnId(null);
+                handleStopRadio();
                 setTurns([]);
                 setFollowUpChips([]);
                 setErrorMsg(null);
                 sessionStorage.removeItem(storageKey);
               }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#081020] hover:bg-[#12213C] border border-[#1E3254] text-xs text-[#94A3B8] hover:text-white transition-colors disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#081020] hover:bg-[#12213C] border border-[#1E3254] text-xs text-[#94A3B8] hover:text-white transition-colors"
               title="Clear conversation history"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Clear Channel</span>
+              <span className="hidden sm:inline">Clear</span>
             </button>
           )}
         </div>
@@ -594,38 +646,41 @@ export function EngineersRadioChat({
           className="flex-1 resize-none px-3.5 py-2.5 rounded-lg bg-[#081020] border border-[#1E3254] text-sm text-white placeholder-[#64748B] focus:border-[#3B82F6] focus:outline-none max-h-32"
         />
 
-        {streaming ? (
-          <button
-            type="button"
-            onClick={handleStop}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#F9C846] hover:bg-[#eab832] text-[#081020] text-xs font-bold transition-colors shrink-0"
-          >
-            <Square className="w-3.5 h-3.5 fill-current" />
-            Stop
-          </button>
-        ) : (
-          <div className="flex items-center gap-1.5 shrink-0">
-            {turns.length > 0 && (
-              <button
-                type="button"
-                onClick={handleRetryLast}
-                title="Regenerate last response"
-                aria-label="Retry last question"
-                className="p-2.5 rounded-lg bg-[#081020] hover:bg-[#12213C] border border-[#1E3254] text-[#94A3B8] hover:text-white transition-colors"
-              >
-                <RotateCcw className="w-4 h-4" />
-              </button>
-            )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isRadioActive && (
             <button
-              type="submit"
-              disabled={!input.trim()}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-xs sm:text-sm font-semibold transition-colors disabled:opacity-40"
+              type="button"
+              onClick={handleStopRadio}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-[#F9C846] hover:bg-[#FBD46D] text-[#081020] text-xs font-bold transition-colors"
             >
-              <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">Transmit</span>
+              <Square className="w-3.5 h-3.5 fill-current" />
+              Stop Radio
             </button>
-          </div>
-        )}
+          )}
+          {!streaming && (
+            <>
+              {turns.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleRetryLast}
+                  title="Regenerate last response"
+                  aria-label="Retry last question"
+                  className="p-2.5 rounded-lg bg-[#081020] hover:bg-[#12213C] border border-[#1E3254] text-[#94A3B8] hover:text-white transition-colors"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-xs sm:text-sm font-semibold transition-colors disabled:opacity-40"
+              >
+                <Send className="w-4 h-4" />
+                <span className="hidden sm:inline">Transmit</span>
+              </button>
+            </>
+          )}
+        </div>
       </form>
     </section>
   );

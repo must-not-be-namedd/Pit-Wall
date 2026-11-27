@@ -600,10 +600,24 @@ export async function streamEngineersRadioChat(params: {
   let modelId = 'gemini-4-hydrogen';
   let suggestedFollowUps: string[] = [];
 
+  const handleAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (params.signal) {
+    if (params.signal.aborted) {
+      handleAbort();
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    params.signal.addEventListener('abort', handleAbort, { once: true });
+  }
+
   try {
     while (true) {
+      if (params.signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done || params.signal?.aborted) break;
       buffer += decoder.decode(value, { stream: true });
 
       const frames = buffer.split('\n\n');
@@ -652,6 +666,7 @@ export async function streamEngineersRadioChat(params: {
       }
     }
   } finally {
+    params.signal?.removeEventListener('abort', handleAbort);
     reader.releaseLock();
   }
 

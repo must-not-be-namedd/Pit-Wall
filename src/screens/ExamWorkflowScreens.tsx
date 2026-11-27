@@ -109,11 +109,13 @@ export function ExamSetupScreen({
   profile,
   initialMetadata,
   initialInputMode,
+  onOpenDemoForSubject,
   onContinue,
 }: {
   profile: UserProfile | null;
   initialMetadata: ExamMetadata | null;
   initialInputMode: InputMode;
+  onOpenDemoForSubject?: (subject: string) => void;
   onContinue: (metadata: ExamMetadata, inputMode: InputMode) => void;
 }) {
   const { playCue } = useSound();
@@ -396,10 +398,22 @@ export function ExamSetupScreen({
           </div>
         </div>
 
-        <div className="flex justify-end pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+          {onOpenDemoForSubject && (
+            <button
+              type="button"
+              onClick={() => {
+                playCue('confirm');
+                onOpenDemoForSubject(subject === 'Other' ? 'Mathematics' : subject);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-3 rounded-lg bg-[#081020] hover:bg-[#102A56] border border-[#00A9A5]/60 text-[#22D3EE] text-xs sm:text-sm font-semibold transition-colors"
+            >
+              Load Instant {subject === 'Other' ? 'Mathematics' : subject} Demo Report
+            </button>
+          )}
           <button
             type="submit"
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-sm font-semibold transition-colors"
+            className="ml-auto inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-sm font-semibold transition-colors"
           >
             {inputMode === 'upload' ? 'Next: Upload Papers' : 'Next: Enter Section Marks'}
             <ArrowRight className="w-4 h-4" />

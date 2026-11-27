@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validateEmailAddress } from './emailValidation';
-import { ensureAttemptSummary } from './reconciliation';
+import { computeProgressAnalytics, ensureAttemptSummary } from './reconciliation';
 import { buildF1SubjectCallouts } from '../src/lib/f1SubjectPhrases';
+import {
+  ALL_DROPDOWN_SUBJECTS,
+  buildAllDemoDataset,
+  hydrateUnverifiedAttemptForDemo,
+} from '../src/lib/demoMockData';
 
 test('validateEmailAddress rejects .comm and common provider typos with exact suggestion', () => {
   const r1 = validateEmailAddress('kushal@gmail.comm');
@@ -134,4 +139,54 @@ test('buildF1SubjectCallouts returns 4 F1×Subject phrases for both new users an
   assert.equal(fromHistory.length, 4);
   assert.equal(fromHistory[0].source, 'history');
   assert.ok(/trigonometry/i.test(fromHistory[0].phrase));
+});
+
+test('demoMockData covers all 12 dropdown subjects with complete graphs, recurring mistakes, and unverified score healing', () => {
+  const ds = buildAllDemoDataset('u_demo', 'Class 12');
+  assert.equal(ALL_DROPDOWN_SUBJECTS.length, 12);
+  assert.equal(ds.attempts.length, 24);
+
+  for (const subject of ALL_DROPDOWN_SUBJECTS) {
+    const analytics = computeProgressAnalytics({
+      subject,
+      attempts: ds.attempts,
+      mistakesByAttempt: ds.mistakesByAttempt,
+      strategiesByAttempt: ds.strategiesByAttempt,
+    });
+    assert.equal(analytics.totalAttempts, 2, `Expected 2 demo laps for ${subject}`);
+    assert.equal(analytics.scoredAttemptsCount, 2, `Expected 2 scored laps for ${subject}`);
+    assert.ok(analytics.averagePercentage !== null && analytics.averagePercentage > 60);
+    assert.ok(analytics.improvementDelta !== null && analytics.improvementDelta > 0);
+    assert.ok(
+      analytics.recurringMistakes.length >= 1,
+      `Expected recurring mistake heatmap data for ${subject}`
+    );
+    assert.ok(analytics.strategyCompletionRate.total === 6);
+  }
+
+  // Verify Unknown / 80 unverified real attempts heal cleanly in Demo Mode
+  const rawUnknown = {
+    ...ds.attempts[0],
+    attemptId: 'real_unverified_1',
+    marksObtained: null,
+    marksLost: null,
+    percentage: null,
+    marksSource: 'unknown' as const,
+    attemptSummary: ensureAttemptSummary({
+      attemptId: 'real_unverified_1',
+      examName: 'Uploaded Science',
+      classLevel: 'Class 12',
+      subject: 'Science',
+      examType: 'Unit Test',
+      examDate: '2026-11-27',
+      maximumMarks: 80,
+      marksObtained: null,
+      marksLost: null,
+      percentage: null,
+      marksSource: 'unknown',
+    }),
+  };
+  const healed = hydrateUnverifiedAttemptForDemo(rawUnknown);
+  assert.ok(healed.marksObtained !== null && healed.marksObtained > 0);
+  assert.ok(healed.percentage !== null && healed.percentage >= 70);
 });
