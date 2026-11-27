@@ -138,9 +138,9 @@ export function SteeringWheelDashboard({
     {
       id: 'settings',
       code: 'SETUP',
-      label: 'Profile & Sys',
+      label: 'Profile & Prefs',
       sublabel: profile ? profile.board : 'Settings',
-      detail: 'Profile, board preferences & diagnostics panel',
+      detail: 'Student profile, board, audio & privacy controls',
       ringColor: '#94A3B8',
       glowClass: 'border-[#64748B]/60',
       icon: Settings,

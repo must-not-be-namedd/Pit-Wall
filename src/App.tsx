@@ -476,7 +476,7 @@ function PitWallAppContent() {
     },
     settings: {
       title: 'Profile & Settings',
-      subtitle: 'Preferences, privacy & diagnostics',
+      subtitle: 'Student profile, audio & privacy controls',
     },
   };
 

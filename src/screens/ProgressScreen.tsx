@@ -9,14 +9,21 @@ import {
 } from 'lucide-react';
 import {
   CartesianGrid,
+  Cell,
   Line,
   LineChart,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import { computeProgressAnalytics, ensureAttemptSummary } from '../../shared/reconciliation';
+import {
+  computeProgressAnalytics,
+  ensureAttemptSummary,
+  MISTAKE_CATEGORY_LABELS,
+} from '../../shared/reconciliation';
 import type {
   DailyActivityRecord,
   ExamMistakeRecord,
@@ -52,6 +59,7 @@ export function ProgressScreen({
   }, [attempts]);
 
   const [selectedSubject, setSelectedSubject] = useState('All Subjects');
+  const [hoveredSectorIdx, setHoveredSectorIdx] = useState<number>(0);
 
   const analytics = useMemo(
     () =>
@@ -71,6 +79,104 @@ export function ProgressScreen({
         : attempts.filter((a) => a.subject === selectedSubject),
     [attempts, selectedSubject]
   );
+
+  const improvementSectors = useMemo(() => {
+    const scored = filteredAttemptsForCar
+      .map((a) => ({ attempt: a, summary: ensureAttemptSummary(a) }))
+      .filter((x) => x.summary.marksObtained !== null && x.summary.maximumMarks > 0);
+
+    const totalObtained = scored.reduce((acc, x) => acc + (x.summary.marksObtained ?? 0), 0);
+    const totalMax = scored.reduce((acc, x) => acc + x.summary.maximumMarks, 0);
+    const totalLost = Math.max(0, totalMax - totalObtained);
+
+    // Aggregate lost marks & topics by mistake category across filtered attempts
+    const catMap = new Map<
+      string,
+      { label: string; marksLost: number; occurrences: number; topics: Set<string>; fixes: string[] }
+    >();
+    for (const att of filteredAttemptsForCar) {
+      const ms = mistakesByAttempt[att.attemptId] ?? [];
+      for (const m of ms) {
+        const label =
+          MISTAKE_CATEGORY_LABELS[m.category as keyof typeof MISTAKE_CATEGORY_LABELS] ||
+          m.category.replace(/_/g, ' ');
+        const prev = catMap.get(m.category) ?? {
+          label,
+          marksLost: 0,
+          occurrences: 0,
+          topics: new Set<string>(),
+          fixes: [],
+        };
+        prev.marksLost += m.marksLost ?? 2;
+        prev.occurrences += 1;
+        if (m.topic) prev.topics.add(m.topic);
+        if (m.suggestedCorrection && prev.fixes.length < 2) {
+          prev.fixes.push(m.suggestedCorrection);
+        }
+        catMap.set(m.category, prev);
+      }
+    }
+
+    const palette = ['#F9C846', '#3B82F6', '#22D3EE', '#A78BFA', '#94A3B8'];
+    const rankedLoss = Array.from(catMap.values())
+      .sort((a, b) => b.marksLost - a.marksLost || b.occurrences - a.occurrences)
+      .slice(0, 4);
+
+    const slices: Array<{
+      id: string;
+      name: string;
+      value: number;
+      sharePct: number;
+      color: string;
+      kind: 'improvement' | 'mastered';
+      marksImpact: string;
+      topics: string[];
+      advice: string;
+    }> = [];
+
+    const totalLossWeight = rankedLoss.reduce((acc, item) => acc + item.marksLost, 0);
+    const effectiveMax = Math.max(1, totalMax || totalObtained + totalLossWeight);
+
+    rankedLoss.forEach((item, idx) => {
+      const weight =
+        totalLost > 0 && totalLossWeight > 0
+          ? Math.max(1, Math.round((item.marksLost / totalLossWeight) * totalLost))
+          : item.marksLost;
+      const topicsArr = Array.from(item.topics).slice(0, 3);
+      slices.push({
+        id: `loss_${idx}`,
+        name: item.label,
+        value: weight,
+        sharePct: Math.max(1, Math.round((weight / effectiveMax) * 1000) / 10),
+        color: palette[idx % palette.length],
+        kind: 'improvement',
+        marksImpact: `+${item.marksLost} marks recoverable`,
+        topics: topicsArr,
+        advice:
+          item.fixes[0] ||
+          `Tighten ${item.label.toLowerCase()} in ${topicsArr[0] || selectedSubject} to unlock faster lap gains.`,
+      });
+    });
+
+    if (totalObtained > 0) {
+      slices.push({
+        id: 'secured_pace',
+        name: 'Secured Race Pace',
+        value: totalObtained,
+        sharePct: Math.round((totalObtained / effectiveMax) * 1000) / 10,
+        color: '#00A9A5',
+        kind: 'mastered',
+        marksImpact: `${totalObtained}/${totalMax} marks locked`,
+        topics: Array.from(new Set(filteredAttemptsForCar.map((a) => a.subject))).slice(0, 3),
+        advice: `Solid foundation secured at ${Math.round((totalObtained / effectiveMax) * 100)}%. Hold this rhythm while attacking the yellow recovery sector.`,
+      });
+    }
+
+    return slices;
+  }, [filteredAttemptsForCar, mistakesByAttempt, selectedSubject]);
+
+  const activeSector =
+    improvementSectors[hoveredSectorIdx] ?? improvementSectors[0] ?? null;
 
   const carCallouts = useMemo(
     () =>
@@ -282,6 +388,145 @@ export function ProgressScreen({
                       />
                     </LineChart>
                   </ResponsiveContainer>
+                </div>
+              )}
+
+              {/* Interactive Improvement Sector Pie Chart (Fills space below Score Trend) */}
+              {improvementSectors.length > 0 && (
+                <div className="pt-4 border-t border-[#1E3254] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-[#F9C846]" />
+                      <h4 className="font-display text-xs font-bold tracking-wider text-white">
+                        IMPROVEMENT SECTOR BREAKDOWN
+                      </h4>
+                    </div>
+                    <span className="font-mono-tabular text-[10px] text-[#94A3B8]">
+                      HOVER ANY SECTOR FOR PREVIEW
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
+                    <div className="sm:col-span-5 h-48 relative">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={improvementSectors}
+                            dataKey="value"
+                            nameKey="name"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={44}
+                            outerRadius={74}
+                            paddingAngle={3}
+                            stroke="#081020"
+                            strokeWidth={2}
+                            onMouseEnter={(_, index) => setHoveredSectorIdx(index)}
+                            onClick={(_, index) => setHoveredSectorIdx(index)}
+                          >
+                            {improvementSectors.map((entry, idx) => (
+                              <Cell
+                                key={entry.id}
+                                fill={entry.color}
+                                fillOpacity={activeSector?.id === entry.id ? 1 : 0.72}
+                                style={{ cursor: 'pointer', outline: 'none' }}
+                              />
+                            ))}
+                          </Pie>
+                          <Tooltip
+                            formatter={(val: unknown, name: unknown) => [
+                              `${val} pts`,
+                              String(name),
+                            ]}
+                            contentStyle={{
+                              backgroundColor: '#070E1C',
+                              borderColor: '#2D68BA',
+                              borderRadius: '10px',
+                              color: '#E6EBF5',
+                              fontSize: '11px',
+                            }}
+                          />
+                        </PieChart>
+                      </ResponsiveContainer>
+                      {/* Center Donut Readout */}
+                      {activeSector && (
+                        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-4">
+                          <span
+                            className="font-display text-base font-bold tabular-nums leading-none"
+                            style={{ color: activeSector.color }}
+                          >
+                            {activeSector.sharePct}%
+                          </span>
+                          <span className="font-mono-tabular text-[9px] text-[#94A3B8] mt-1 uppercase">
+                            {activeSector.kind === 'mastered' ? 'SECURED' : 'GAIN ZONE'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Live Hovered Sector Improvement Preview Panel */}
+                    {activeSector && (
+                      <div className="sm:col-span-7 rounded-xl bg-[#081020] border border-[#1E3254] p-4 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: activeSector.color }}
+                            />
+                            <span className="font-display text-xs sm:text-sm font-bold text-white truncate">
+                              {activeSector.name}
+                            </span>
+                          </div>
+                          <span
+                            className="font-mono-tabular text-[11px] font-bold shrink-0"
+                            style={{ color: activeSector.color }}
+                          >
+                            {activeSector.marksImpact}
+                          </span>
+                        </div>
+
+                        <p className="text-xs text-[#CBD5E1] leading-relaxed">
+                          {activeSector.advice}
+                        </p>
+
+                        {activeSector.topics.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {activeSector.topics.map((t) => (
+                              <span
+                                key={t}
+                                className="px-2 py-0.5 rounded-full bg-[#0E1A30] border border-[#1E3254] font-mono-tabular text-[10px] text-[#22D3EE]"
+                              >
+                                {t}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Interactive Sector Selector Legend */}
+                        <div className="pt-2 border-t border-[#1E3254] flex flex-wrap gap-1.5">
+                          {improvementSectors.map((sec, idx) => (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              onMouseEnter={() => setHoveredSectorIdx(idx)}
+                              onClick={() => setHoveredSectorIdx(idx)}
+                              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[10px] font-mono-tabular border transition-colors ${
+                                activeSector.id === sec.id
+                                  ? 'bg-[#102A56] border-[#2D68BA] text-white'
+                                  : 'bg-[#0A1326] border-[#1E3254] text-[#94A3B8] hover:text-white'
+                              }`}
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full"
+                                style={{ backgroundColor: sec.color }}
+                              />
+                              <span className="truncate max-w-[110px]">{sec.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </section>

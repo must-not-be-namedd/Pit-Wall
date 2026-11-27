@@ -1,40 +1,20 @@
 import React, { useState } from 'react';
 import {
-  Activity,
   AlertCircle,
-  CheckCircle2,
-  Download,
-  HelpCircle,
   LogOut,
-  Play,
   Shield,
   Trash2,
   Volume2,
-  XCircle,
 } from 'lucide-react';
 import type {
   ClassLevel,
-  DiagnosticCheckResult,
-  DiagnosticSuiteReport,
   PreferredLanguage,
   SavedExamAttempt,
 } from '../../shared/types';
 import { useAuth } from '../context/AuthContext';
 import { useSound } from '../context/SoundContext';
-import {
-  fetchApiHealth,
-  listUserAnalysisJobs,
-  probeApiRoutingContracts,
-  runServerDiagnostics,
-  type ApiErrorShape,
-} from '../lib/apiClient';
-import { FIREBASE_PROJECT_ID, FIRESTORE_DATABASE_ID, testFirestoreConnection } from '../lib/firebase';
-import {
-  deleteAllUserData,
-  listExamAttempts,
-  verifyFirestoreOwnerReadWrite,
-} from '../lib/firestoreRepo';
-import { ensureAttemptSummary } from '../../shared/reconciliation';
+import { FIRESTORE_DATABASE_ID } from '../lib/firebase';
+import { deleteAllUserData } from '../lib/firestoreRepo';
 
 const BOARDS = ['CBSE', 'ICSE / ISC', 'State Board', 'IB', 'Cambridge (IGCSE / A-Level)', 'Other'];
 const STREAMS = ['Science (PCM)', 'Science (PCB)', 'Commerce', 'Humanities / Arts', 'General (Class 10)'];
@@ -52,7 +32,6 @@ export function SettingsAndDiagnosticsScreen({
     volume: globalVolume,
     setSoundEnabled: setGlobalSoundEnabled,
     setVolume: setGlobalVolume,
-    playCue,
   } = useSound();
 
   const [displayName, setDisplayName] = useState(profile?.displayName || firebaseUser?.displayName || '');
@@ -64,17 +43,12 @@ export function SettingsAndDiagnosticsScreen({
   const [preferredLanguage, setPreferredLanguage] = useState<PreferredLanguage>(
     profile?.preferredLanguage || 'en'
   );
-  // Silent by default until user opts in
-  const [soundEnabled, setSoundEnabled] = useState(profile?.soundEnabled ?? globalSoundEnabled ?? false);
+  const [soundEnabled, setSoundEnabled] = useState(globalSoundEnabled);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileFeedback, setProfileFeedback] = useState<string | null>(null);
 
   const [confirmPurge, setConfirmPurge] = useState(false);
   const [purging, setPurging] = useState(false);
-
-  const [probeGemini, setProbeGemini] = useState(false);
-  const [runningDiag, setRunningDiag] = useState(false);
-  const [diagReport, setDiagReport] = useState<DiagnosticSuiteReport | null>(null);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,279 +70,13 @@ export function SettingsAndDiagnosticsScreen({
         accountStatus: 'active',
       });
       setGlobalSoundEnabled(soundEnabled, { playPreview: soundEnabled });
-      setProfileFeedback('Profile and preferences saved to Firestore.');
+      setProfileFeedback('Profile and preferences saved.');
     } catch (err) {
       setProfileFeedback(err instanceof Error ? err.message : 'Failed to save profile.');
     } finally {
       setSavingProfile(false);
     }
   };
-
-  const handleRunDiagnostics = async () => {
-    setRunningDiag(true);
-    const checks: DiagnosticCheckResult[] = [];
-
-    // 1. Live GET /api/health & Backend Startup
-    const healthStart = Date.now();
-    try {
-      const health = await fetchApiHealth();
-      checks.push({
-        id: 'api_health',
-        name: 'Backend Startup & GET /api/health',
-        status: health.ok ? 'pass' : 'fail',
-        latencyMs: Date.now() - healthStart,
-        endpoint: 'GET /api/health',
-        httpStatus: 200,
-        detail: `Status=${health.status}, model=${health.config.geminiModel} (${
-          health.config.modelResolution?.source || 'auto'
-        }), maxFile=${Math.round(health.config.maxFileBytes / (1024 * 1024))}MB, batchPages=${
-          health.config.pdfBatchPages
-        }, uptime=${health.uptimeSeconds}s.`,
-        timestamp: new Date().toISOString(),
-      });
-    } catch (err) {
-      const apiErr = err as ApiErrorShape;
-      checks.push({
-        id: 'api_health',
-        name: 'Backend Startup & GET /api/health',
-        status: 'fail',
-        latencyMs: Date.now() - healthStart,
-        endpoint: 'GET /api/health',
-        httpStatus: apiErr.statusCode,
-        detail: 'API health check failed.',
-        errorDetails: err instanceof Error ? err.message : String(err),
-        guidance: 'Verify Express server.ts is running on port 3000 with /api mounted before SPA fallback.',
-        timestamp: new Date().toISOString(),
-      });
-    }
-
-    // 2. Live Routing Guards: Missing API Route -> JSON 404 & Unauthenticated Protected Route -> JSON 401
-    const routeGuardStart = Date.now();
-    try {
-      const guards = await probeApiRoutingContracts();
-      checks.push({
-        id: 'api_json_404',
-        name: 'Missing API Route JSON 404 Guard (Anti-HTML Fallback)',
-        status: guards.missing404.ok ? 'pass' : 'fail',
-        latencyMs: Date.now() - routeGuardStart,
-        endpoint: 'GET /api/__diagnostic_nonexistent_route__',
-        httpStatus: guards.missing404.status,
-        detail: guards.missing404.detail,
-        guidance: guards.missing404.ok
-          ? undefined
-          : 'Mount app.use("/api", apiRouter) before Vite and static SPA index.html middleware.',
-        timestamp: new Date().toISOString(),
-      });
-      checks.push({
-        id: 'api_unauth_401',
-        name: 'Unauthenticated Protected Route JSON 401 Gate',
-        status: guards.unauth401.ok ? 'pass' : 'fail',
-        latencyMs: Date.now() - routeGuardStart,
-        endpoint: 'GET /api/analysis/jobs (no token)',
-        httpStatus: guards.unauth401.status,
-        detail: guards.unauth401.detail,
-        guidance: guards.unauth401.ok
-          ? undefined
-          : 'Ensure requireFirebaseAuth returns HTTP 401 JSON when Authorization header is absent.',
-        timestamp: new Date().toISOString(),
-      });
-    } catch (err) {
-      checks.push({
-        id: 'api_routing_guards',
-        name: 'API 404 & 401 JSON Contract Probes',
-        status: 'fail',
-        latencyMs: Date.now() - routeGuardStart,
-        endpoint: '/api/*',
-        detail: 'Unable to complete API routing contract probes.',
-        errorDetails: err instanceof Error ? err.message : String(err),
-        guidance: 'Confirm backend server connectivity.',
-        timestamp: new Date().toISOString(),
-      });
-    }
-
-    // 3. Server-Side Diagnostic Suite (JSON contract, Token verify, Resumable Upload, >10MB file, 25/45-page PDF batching, Gemini)
-    try {
-      const serverReport = await runServerDiagnostics(probeGemini);
-      checks.push(...serverReport.checks);
-    } catch (err) {
-      const apiErr = err as ApiErrorShape;
-      checks.push({
-        id: 'server_suite',
-        name: 'Server Diagnostic Suite (/api/diagnostics/run)',
-        status: 'fail',
-        latencyMs: 0,
-        endpoint: 'GET /api/diagnostics/run',
-        httpStatus: apiErr.statusCode,
-        detail: 'Failed to reach server diagnostic runner.',
-        errorDetails: err instanceof Error ? err.message : String(err),
-        guidance: 'Verify Express server is running and returning JSON on /api/diagnostics/run.',
-        timestamp: new Date().toISOString(),
-      });
-    }
-
-    // 4. Authenticated Analysis Job Status Retrieval Check
-    const jobApiStart = Date.now();
-    if (!firebaseUser) {
-      checks.push({
-        id: 'job_status_api',
-        name: 'Analysis Job Status API (GET /api/analysis/jobs)',
-        status: 'unverified',
-        latencyMs: 0,
-        endpoint: 'GET /api/analysis/jobs',
-        detail: 'Sign in to verify authenticated job status retrieval.',
-        timestamp: new Date().toISOString(),
-      });
-    } else {
-      try {
-        const jobList = await listUserAnalysisJobs();
-        checks.push({
-          id: 'job_status_api',
-          name: 'Analysis Job Status API (GET /api/analysis/jobs)',
-          status: 'pass',
-          latencyMs: Date.now() - jobApiStart,
-          endpoint: 'GET /api/analysis/jobs',
-          httpStatus: 200,
-          detail: `Authenticated job state endpoint reachable; ${jobList.length} recent job(s) tracked for current student.`,
-          timestamp: new Date().toISOString(),
-        });
-      } catch (err) {
-        const apiErr = err as ApiErrorShape;
-        checks.push({
-          id: 'job_status_api',
-          name: 'Analysis Job Status API (GET /api/analysis/jobs)',
-          status: 'fail',
-          latencyMs: Date.now() - jobApiStart,
-          endpoint: 'GET /api/analysis/jobs',
-          httpStatus: apiErr.statusCode,
-          detail: 'Failed to query analysis jobs endpoint.',
-          errorDetails: err instanceof Error ? err.message : String(err),
-          guidance: 'Refresh your login session and verify Firebase project ID matches.',
-          timestamp: new Date().toISOString(),
-        });
-      }
-    }
-
-    // 5. Cloud Firestore Connectivity & Security Rules Gate
-    const fsConn = await testFirestoreConnection();
-    checks.push({
-      id: 'firestore_connectivity',
-      name: 'Cloud Firestore Connectivity & Rules Gate',
-      status: fsConn.online ? 'pass' : 'fail',
-      latencyMs: fsConn.latencyMs,
-      endpoint: `Firestore (${FIRESTORE_DATABASE_ID})`,
-      httpStatus: fsConn.online ? 200 : 503,
-      detail: `${fsConn.detail} (Project: ${FIREBASE_PROJECT_ID})`,
-      guidance: fsConn.online ? undefined : 'Verify firebase-applet-config.json and network connectivity.',
-      timestamp: new Date().toISOString(),
-    });
-
-    // 6. Firestore Owner Read & Write Verification
-    const rwStart = Date.now();
-    if (!firebaseUser || !firebaseUser.emailVerified) {
-      checks.push({
-        id: 'firestore_read_write',
-        name: 'Firestore Owner Read & Write Verification',
-        status: 'unverified',
-        latencyMs: Date.now() - rwStart,
-        endpoint: 'users/{uid}',
-        detail: 'Sign in with a verified student account to test live Firestore reads and writes.',
-        timestamp: new Date().toISOString(),
-      });
-    } else {
-      try {
-        const rw = await verifyFirestoreOwnerReadWrite(firebaseUser.uid);
-        checks.push({
-          id: 'firestore_read_write',
-          name: 'Firestore Owner Read & Write Verification',
-          status: rw.readOk && rw.writeOk ? 'pass' : 'unverified',
-          latencyMs: Date.now() - rwStart,
-          endpoint: 'users/{uid}',
-          httpStatus: 200,
-          detail: rw.detail,
-          timestamp: new Date().toISOString(),
-        });
-      } catch (err) {
-        checks.push({
-          id: 'firestore_read_write',
-          name: 'Firestore Owner Read & Write Verification',
-          status: 'fail',
-          latencyMs: Date.now() - rwStart,
-          endpoint: 'users/{uid}',
-          detail: 'Firestore owner read/write check failed.',
-          errorDetails: err instanceof Error ? err.message : String(err),
-          guidance: 'Verify firestore.rules are deployed and your email is verified.',
-          timestamp: new Date().toISOString(),
-        });
-      }
-    }
-
-    // 7. Report Persistence & attemptSummary Integrity Check
-    const persistStart = Date.now();
-    if (!firebaseUser || !firebaseUser.emailVerified) {
-      checks.push({
-        id: 'firestore_report_retrieval',
-        name: 'Firestore Report Persistence & attemptSummary Integrity',
-        status: 'unverified',
-        latencyMs: Date.now() - persistStart,
-        endpoint: 'users/{uid}/examAttempts',
-        detail: 'Sign in with a verified student account to verify owned report retrieval.',
-        timestamp: new Date().toISOString(),
-      });
-    } else {
-      try {
-        const fetched = await listExamAttempts(firebaseUser.uid);
-        const allValidSummaries = fetched.every((a) => Boolean(ensureAttemptSummary(a).examName));
-        checks.push({
-          id: 'firestore_report_retrieval',
-          name: 'Firestore Report Persistence & attemptSummary Integrity',
-          status: allValidSummaries ? 'pass' : 'fail',
-          latencyMs: Date.now() - persistStart,
-          endpoint: 'users/{uid}/examAttempts',
-          httpStatus: 200,
-          detail: `Retrieved ${fetched.length} owned attempt(s) under users/${firebaseUser.uid.slice(
-            0,
-            6
-          )}…/examAttempts with valid attemptSummary contracts.`,
-          timestamp: new Date().toISOString(),
-        });
-      } catch (err) {
-        checks.push({
-          id: 'firestore_report_retrieval',
-          name: 'Firestore Report Persistence & attemptSummary Integrity',
-          status: 'fail',
-          latencyMs: Date.now() - persistStart,
-          endpoint: 'users/{uid}/examAttempts',
-          detail: 'Failed to query owned reports.',
-          errorDetails: err instanceof Error ? err.message : String(err),
-          guidance: 'Check Firestore security rules and verify your account email is verified.',
-          timestamp: new Date().toISOString(),
-        });
-      }
-    }
-
-    setDiagReport({
-      generatedAt: new Date().toISOString(),
-      environment: window.location.origin,
-      checks,
-    });
-    setRunningDiag(false);
-    playCue('confirm');
-  };
-
-  const handleExportDiagnostics = () => {
-    if (!diagReport) return;
-    const blob = new Blob([JSON.stringify(diagReport, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `pitwall-diagnostics-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const passCount = diagReport?.checks.filter((c) => c.status === 'pass').length ?? 0;
-  const failCount = diagReport?.checks.filter((c) => c.status === 'fail').length ?? 0;
-  const unverifiedCount = diagReport?.checks.filter((c) => c.status === 'unverified').length ?? 0;
 
   return (
     <div className="space-y-8">
@@ -379,7 +87,7 @@ export function SettingsAndDiagnosticsScreen({
       >
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1E3254] pb-4">
           <div>
-            <h2 className="font-display text-lg font-bold text-white">Student Profile & Preferences</h2>
+            <h2 className="font-display text-lg font-bold text-white">Student Profile &amp; Preferences</h2>
             <p className="text-xs text-[#94A3B8] mt-0.5">
               Signed in as {firebaseUser?.email || 'Not signed in'}
             </p>
@@ -516,7 +224,7 @@ export function SettingsAndDiagnosticsScreen({
             <label className="flex items-center justify-between gap-3 text-xs text-[#E6EBF5] cursor-pointer">
               <span className="flex items-center gap-2 font-medium">
                 <Volume2 className="w-4 h-4 text-[#22D3EE]" />
-                Enable Pit Wall Sound Cues
+                Race Engine Ambient &amp; Sound FX
               </span>
               <input
                 type="checkbox"
@@ -560,18 +268,15 @@ export function SettingsAndDiagnosticsScreen({
         <div className="flex items-center gap-2.5">
           <Shield className="w-5 h-5 text-[#22D3EE]" />
           <h3 className="font-display text-base font-semibold text-white">
-            Privacy, Data Handling & Account Deletion
+            Privacy, Data Handling &amp; Account Deletion
           </h3>
         </div>
         <div className="text-xs text-[#94A3B8] space-y-2 leading-relaxed">
           <p>
-            <strong className="text-[#E6EBF5]">What is sent to Gemini:</strong> When you upload an answer sheet, optional question paper, or marking scheme, or ask Engineer’s Radio a question, the authenticated server sends only your authorised exam content to the Gemini API for academic evaluation and tutoring.
+            <strong className="text-[#E6EBF5]">Private Evaluation:</strong> Uploaded answer sheets are analysed securely on the server and temporary uploads are cleaned up immediately after extraction.
           </p>
           <p>
-            <strong className="text-[#E6EBF5]">Transient V1 Storage (₹0 Starter Tier):</strong> Firebase Storage is excluded on the Starter Tier to prevent billing charges. Raw PDF and image files are streamed in 2 MB chunks to confined container storage during analysis and deleted immediately afterward. Raw image/PDF bytes are never stored in Firestore.
-          </p>
-          <p>
-            <strong className="text-[#E6EBF5]">Private Firestore Isolation:</strong> Only your validated structured reports ({attempts.length} saved attempt{attempts.length === 1 ? '' : 's'}), profile, and activity logs are stored under your verified UID in Firestore database <span className="font-mono-tabular">{FIRESTORE_DATABASE_ID}</span>.
+            <strong className="text-[#E6EBF5]">Isolated Student Archive:</strong> Your saved reports ({attempts.length} attempt{attempts.length === 1 ? '' : 's'}), profile, and study logs are stored privately under your account ({FIRESTORE_DATABASE_ID}).
           </p>
         </div>
 
@@ -590,7 +295,7 @@ export function SettingsAndDiagnosticsScreen({
               <div className="flex items-start gap-2 text-xs text-red-200">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  This permanently deletes all saved exam attempts, sections, questions, mistakes, Pit-Stop strategies, daily activity, and your profile record from Firestore. This cannot be undone.
+                  This permanently deletes all saved exam attempts, mistakes, Pit-Stop strategies, daily activity, and your profile record. This cannot be undone.
                 </span>
               </div>
               <div className="flex items-center gap-3">
@@ -623,126 +328,6 @@ export function SettingsAndDiagnosticsScreen({
             </div>
           )}
         </div>
-      </section>
-
-      {/* Permanent Developer Diagnostics Panel */}
-      <section className="bg-[#0E1A30] border border-[#1E3254] rounded-xl p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <Activity className="w-5 h-5 text-[#F9C846]" />
-            <div>
-              <h3 className="font-display text-base font-semibold text-white">
-                Developer API & Pipeline Diagnostics
-              </h3>
-              <p className="text-xs text-[#94A3B8]">
-                Executes live end-to-end checks across Express startup, API health, JSON 404/401 guards, Firebase ID-token auth, Firestore reads/writes, resumable uploads, &gt;10 MB files, 25/45-page PDF batching, Gemini model resolution, job status, and report persistence.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={probeGemini}
-                onChange={(e) => setProbeGemini(e.target.checked)}
-              />
-              <span>Include live Gemini probe</span>
-            </label>
-
-            <button
-              type="button"
-              disabled={runningDiag}
-              onClick={() => void handleRunDiagnostics()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-xs font-semibold disabled:opacity-50"
-            >
-              <Play className="w-3.5 h-3.5" />
-              {runningDiag ? 'Running Diagnostics…' : 'Run Diagnostics'}
-            </button>
-
-            {diagReport && (
-              <button
-                type="button"
-                onClick={handleExportDiagnostics}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#081020] hover:bg-[#12213C] border border-[#1E3254] text-xs font-medium text-[#E6EBF5]"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Export Diagnostic Report
-              </button>
-            )}
-          </div>
-        </div>
-
-        {diagReport && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-[#0A1326] border border-[#1E3254] text-xs font-mono-tabular">
-              <span className="text-[#94A3B8]">
-                Completed {new Date(diagReport.generatedAt).toLocaleString()}
-              </span>
-              <div className="flex items-center gap-3">
-                <span className="text-[#00A9A5]">{passCount} PASS</span>
-                <span className="text-red-400">{failCount} FAIL</span>
-                <span className="text-[#F9C846]">{unverifiedCount} UNVERIFIED</span>
-              </div>
-            </div>
-
-            {diagReport.checks.map((chk) => (
-              <div
-                key={chk.id}
-                className="p-4 rounded-lg bg-[#081020] border border-[#1E3254] flex flex-col sm:flex-row sm:items-start justify-between gap-3"
-              >
-                <div className="space-y-1.5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {chk.status === 'pass' ? (
-                      <CheckCircle2 className="w-4 h-4 text-[#00A9A5] shrink-0" />
-                    ) : chk.status === 'fail' ? (
-                      <XCircle className="w-4 h-4 text-red-400 shrink-0" />
-                    ) : (
-                      <HelpCircle className="w-4 h-4 text-[#F9C846] shrink-0" />
-                    )}
-                    <span className="text-sm font-semibold text-white">{chk.name}</span>
-                    {chk.endpoint && (
-                      <span className="px-2 py-0.5 rounded bg-[#0E1A30] border border-[#1E3254] font-mono-tabular text-[11px] text-[#22D3EE]">
-                        {chk.endpoint}
-                      </span>
-                    )}
-                    {typeof chk.httpStatus === 'number' && (
-                      <span className="font-mono-tabular text-[11px] text-[#94A3B8]">
-                        HTTP {chk.httpStatus}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-[#CBD5E1] break-words">{chk.detail}</p>
-                  {chk.errorDetails && (
-                    <p className="text-[11px] font-mono-tabular text-red-300 break-words">
-                      Error: {chk.errorDetails}
-                    </p>
-                  )}
-                  {chk.guidance && (
-                    <p className="text-xs text-[#F9C846]">Suggested Action: {chk.guidance}</p>
-                  )}
-                  <div className="text-[10px] font-mono-tabular text-[#64748B]">
-                    Timestamp: {chk.timestamp}
-                  </div>
-                </div>
-                <div className="flex sm:flex-col items-end justify-between gap-1 shrink-0 font-mono-tabular text-xs">
-                  <span
-                    className={`uppercase font-bold ${
-                      chk.status === 'pass'
-                        ? 'text-[#00A9A5]'
-                        : chk.status === 'fail'
-                        ? 'text-red-400'
-                        : 'text-[#F9C846]'
-                    }`}
-                  >
-                    {chk.status}
-                  </span>
-                  <span className="text-[#64748B]">{chk.latencyMs} ms</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </section>
     </div>
   );

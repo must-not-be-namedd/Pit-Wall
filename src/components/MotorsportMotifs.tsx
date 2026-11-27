@@ -222,7 +222,7 @@ export function ScoreRingSvg({
  * Compact header Mute / Volume control for opt-in Pit Wall sound cues (silent by default).
  */
 export function SoundControlPopover() {
-  const { soundEnabled, volume, setSoundEnabled, setVolume } = useSound();
+  const { soundEnabled, volume, setSoundEnabled, setVolume, triggerEngineRev } = useSound();
   const [open, setOpen] = useState(false);
 
   return (
@@ -232,8 +232,8 @@ export function SoundControlPopover() {
           type="button"
           onClick={() => setSoundEnabled(!soundEnabled)}
           aria-pressed={soundEnabled}
-          aria-label={soundEnabled ? 'Mute Pit Wall sound effects' : 'Enable Pit Wall sound effects'}
-          title={soundEnabled ? 'Sound enabled (click to mute)' : 'Sound muted by default (click to enable)'}
+          aria-label={soundEnabled ? 'Mute Pit Wall engine & sound effects' : 'Enable Pit Wall engine & sound effects'}
+          title={soundEnabled ? 'Race engine audio ON (click to mute)' : 'Audio muted (click to enable)'}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] hover:text-white transition-colors"
         >
           {soundEnabled ? (
@@ -258,9 +258,9 @@ export function SoundControlPopover() {
       </div>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-56 rounded-xl bg-[#0A1326] border border-[#1E3254] p-3.5 shadow-xl z-50 space-y-3">
+        <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#0A1326] border border-[#1E3254] p-3.5 shadow-xl z-50 space-y-3">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-white">Pit Wall Audio</span>
+            <span className="font-semibold text-white">Race Engine Audio</span>
             <button
               type="button"
               onClick={() => setSoundEnabled(!soundEnabled)}
@@ -270,7 +270,7 @@ export function SoundControlPopover() {
                   : 'bg-[#12213C] text-[#94A3B8] border border-[#1E3254]'
               }`}
             >
-              {soundEnabled ? 'Enabled' : 'Off (Default)'}
+              {soundEnabled ? 'Active' : 'Muted'}
             </button>
           </div>
           <div className="space-y-1">
@@ -294,8 +294,15 @@ export function SoundControlPopover() {
               className="w-full accent-[#3B82F6]"
             />
           </div>
+          <button
+            type="button"
+            onClick={triggerEngineRev}
+            className="w-full px-3 py-1.5 rounded-lg bg-[#102A56] hover:bg-[#2D68BA] border border-[#2D68BA]/60 text-[11px] font-display font-bold tracking-wider text-[#F9C846] transition-colors"
+          >
+            REV ENGINE · DRH-BRH!
+          </button>
           <p className="text-[11px] text-[#64748B] leading-snug">
-            Original synthesized telemetry cues. Silent by default; never autoplays.
+            Mild pit-lane F1 engine hum plays in the background. Mute anytime above.
           </p>
         </div>
       )}

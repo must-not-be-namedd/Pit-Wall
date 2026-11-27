@@ -10,6 +10,7 @@
 
 export type SoundCueType =
   | 'engine_start'
+  | 'engine_drh_brh'
   | 'confirm'
   | 'radio_ptt'
   | 'transition'
@@ -20,11 +21,31 @@ export type SoundCueType =
   | 'wheel_gun'
   | 'pit_release';
 
-const STORAGE_ENABLED_KEY = 'pitwall_sound_enabled';
+const STORAGE_ENABLED_KEY = 'pitwall_sound_enabled_v2';
 const STORAGE_VOLUME_KEY = 'pitwall_sound_volume';
 
 let sharedAudioCtx: AudioContext | null = null;
 let lastTransitionAt = 0;
+
+// Persistent mild background F1 engine idle nodes
+interface AmbientEngineNodes {
+  oscMain: OscillatorNode;
+  oscHarm: OscillatorNode;
+  oscSub: OscillatorNode;
+  lfo: OscillatorNode;
+  masterGain: GainNode;
+}
+let ambientEngine: AmbientEngineNodes | null = null;
+
+function createExhaustDriveCurve(amount = 18): Float32Array<ArrayBuffer> {
+  const n = 256;
+  const curve = new Float32Array(new ArrayBuffer(n * 4));
+  for (let i = 0; i < n; i += 1) {
+    const x = (i * 2) / n - 1;
+    curve[i] = ((3 + amount) * x * 20 * (Math.PI / 180)) / (Math.PI + amount * Math.abs(x));
+  }
+  return curve;
+}
 
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false;
@@ -52,17 +73,17 @@ function getAudioContext(): AudioContext | null {
 
 export function getStoredSoundPreferences(): { enabled: boolean; volume: number } {
   if (typeof window === 'undefined') {
-    return { enabled: false, volume: 0.65 };
+    return { enabled: true, volume: 0.72 };
   }
   try {
-    // Silent by default until user opts in
+    // Enabled by default so DRH-BRH startup rev & mild race engine hum play unless muted
     const rawEnabled = localStorage.getItem(STORAGE_ENABLED_KEY);
-    const enabled = rawEnabled === 'true';
+    const enabled = rawEnabled === null ? true : rawEnabled === 'true';
     const rawVol = Number(localStorage.getItem(STORAGE_VOLUME_KEY));
-    const volume = Number.isFinite(rawVol) && rawVol >= 0 && rawVol <= 1 ? rawVol : 0.65;
+    const volume = Number.isFinite(rawVol) && rawVol >= 0 && rawVol <= 1 ? rawVol : 0.72;
     return { enabled, volume };
   } catch {
-    return { enabled: false, volume: 0.65 };
+    return { enabled: true, volume: 0.72 };
   }
 }
 
@@ -104,6 +125,87 @@ export function triggerPitWallSound(
     master.connect(ctx.destination);
 
     switch (cue) {
+      case 'engine_drh_brh': {
+        // Unmistakable F1 "DRH-BRH!!" twin throttle-blip exhaust rev on page load/reload & auth screen
+        const shaper = ctx.createWaveShaper();
+        shaper.curve = createExhaustDriveCurve(26);
+        shaper.oversample = '2x';
+
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.Q.value = 3.4;
+        // Sweep filter brightness along both rev surges ("DRH" + "BRH")
+        filter.frequency.setValueAtTime(240, t);
+        filter.frequency.exponentialRampToValueAtTime(1450, t + 0.16);
+        filter.frequency.exponentialRampToValueAtTime(340, t + 0.34);
+        filter.frequency.exponentialRampToValueAtTime(2100, t + 0.56);
+        filter.frequency.exponentialRampToValueAtTime(260, t + 1.02);
+
+        const revMaster = ctx.createGain();
+        revMaster.gain.setValueAtTime(0.001, t);
+        revMaster.gain.exponentialRampToValueAtTime(0.24, t + 0.045);
+        revMaster.gain.exponentialRampToValueAtTime(0.11, t + 0.32);
+        revMaster.gain.exponentialRampToValueAtTime(0.28, t + 0.44);
+        revMaster.gain.exponentialRampToValueAtTime(0.001, t + 1.08);
+
+        shaper.connect(filter);
+        filter.connect(revMaster);
+        revMaster.connect(master);
+
+        // Dual detuned sawtooth engine banks + sub exhaust fundamental
+        const oscSpecs: Array<{ type: OscillatorType; mult: number; detune: number; gain: number }> = [
+          { type: 'sawtooth', mult: 1.0, detune: -7, gain: 0.52 },
+          { type: 'sawtooth', mult: 1.5, detune: 8, gain: 0.34 },
+          { type: 'square', mult: 0.5, detune: 0, gain: 0.28 },
+        ];
+
+        for (const spec of oscSpecs) {
+          const osc = ctx.createOscillator();
+          const og = ctx.createGain();
+          osc.type = spec.type;
+          osc.detune.value = spec.detune;
+          og.gain.value = spec.gain;
+
+          // Pitch envelope: Blip 1 ("DRH") -> Dip -> Blip 2 ("BRH!") -> Idle settle
+          osc.frequency.setValueAtTime(84 * spec.mult, t);
+          osc.frequency.exponentialRampToValueAtTime(255 * spec.mult, t + 0.16);
+          osc.frequency.exponentialRampToValueAtTime(118 * spec.mult, t + 0.35);
+          osc.frequency.exponentialRampToValueAtTime(385 * spec.mult, t + 0.57);
+          osc.frequency.exponentialRampToValueAtTime(92 * spec.mult, t + 1.04);
+
+          osc.connect(og);
+          og.connect(shaper);
+          osc.start(t);
+          osc.stop(t + 1.1);
+        }
+
+        // Subtle exhaust air-raspy noise layer during throttle peaks
+        const noiseLen = Math.floor(ctx.sampleRate * 1.05);
+        const nBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+        const nData = nBuf.getChannelData(0);
+        for (let i = 0; i < noiseLen; i += 1) {
+          nData[i] = (Math.random() * 2 - 1) * 0.6;
+        }
+        const nSrc = ctx.createBufferSource();
+        nSrc.buffer = nBuf;
+        const nBp = ctx.createBiquadFilter();
+        nBp.type = 'bandpass';
+        nBp.frequency.setValueAtTime(900, t);
+        nBp.frequency.exponentialRampToValueAtTime(1900, t + 0.56);
+        nBp.Q.value = 2.0;
+        const nGain = ctx.createGain();
+        nGain.gain.setValueAtTime(0.001, t);
+        nGain.gain.exponentialRampToValueAtTime(0.06, t + 0.14);
+        nGain.gain.exponentialRampToValueAtTime(0.02, t + 0.34);
+        nGain.gain.exponentialRampToValueAtTime(0.085, t + 0.54);
+        nGain.gain.exponentialRampToValueAtTime(0.001, t + 1.02);
+        nSrc.connect(nBp);
+        nBp.connect(nGain);
+        nGain.connect(master);
+        nSrc.start(t);
+        break;
+      }
+
       case 'engine_start': {
         // Subtle hybrid MGU-H power-unit spin-up: warm low saw filtered + clean turbine harmonic
         const filter = ctx.createBiquadFilter();
@@ -412,6 +514,202 @@ export function triggerPitWallSound(
   } catch {
     // Ignore blocked Web Audio contexts gracefully
   }
+}
+
+/**
+ * Starts a mild, warm continuous background Formula 1 engine idle purr.
+ * Safely idempotent and instantly mutable via stopAmbientRaceEngine().
+ */
+export function startAmbientRaceEngine(volume: number): boolean {
+  const clamped = Math.max(0, Math.min(1, volume));
+  if (clamped <= 0.01) {
+    stopAmbientRaceEngine();
+    return false;
+  }
+
+  const ctx = getAudioContext();
+  if (!ctx) return false;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
+
+  if (ambientEngine) {
+    updateAmbientRaceEngineVolume(clamped);
+    return ctx.state === 'running';
+  }
+
+  try {
+    const t = ctx.currentTime;
+    const masterGain = ctx.createGain();
+    // Mild, pleasant background engine bed (never overwhelms speech or focus)
+    masterGain.gain.setValueAtTime(0.0001, t);
+    masterGain.gain.linearRampToValueAtTime(clamped * 0.042, t + 0.7);
+    masterGain.connect(ctx.destination);
+
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.setValueAtTime(225, t);
+    lowpass.Q.value = 1.6;
+    lowpass.connect(masterGain);
+
+    // Subtle idle engine lope modulation (gentle RPM breathing)
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(3.8, t);
+    lfoGain.gain.setValueAtTime(4.2, t);
+
+    const oscMain = ctx.createOscillator();
+    oscMain.type = 'sawtooth';
+    oscMain.frequency.setValueAtTime(76, t);
+    lfo.connect(lfoGain);
+    lfoGain.connect(oscMain.frequency);
+
+    const mainGain = ctx.createGain();
+    mainGain.gain.setValueAtTime(0.55, t);
+    oscMain.connect(mainGain);
+    mainGain.connect(lowpass);
+
+    const oscHarm = ctx.createOscillator();
+    oscHarm.type = 'triangle';
+    oscHarm.frequency.setValueAtTime(152, t);
+    oscHarm.detune.setValueAtTime(6, t);
+    const harmGain = ctx.createGain();
+    harmGain.gain.setValueAtTime(0.28, t);
+    oscHarm.connect(harmGain);
+    harmGain.connect(lowpass);
+
+    const oscSub = ctx.createOscillator();
+    oscSub.type = 'sine';
+    oscSub.frequency.setValueAtTime(38, t);
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.45, t);
+    oscSub.connect(subGain);
+    subGain.connect(lowpass);
+
+    oscMain.start(t);
+    oscHarm.start(t);
+    oscSub.start(t);
+    lfo.start(t);
+
+    ambientEngine = { oscMain, oscHarm, oscSub, lfo, masterGain };
+    return ctx.state === 'running';
+  } catch {
+    return false;
+  }
+}
+
+export function updateAmbientRaceEngineVolume(volume: number): void {
+  if (!ambientEngine || !sharedAudioCtx) return;
+  const clamped = Math.max(0, Math.min(1, volume));
+  try {
+    const t = sharedAudioCtx.currentTime;
+    ambientEngine.masterGain.gain.cancelScheduledValues(t);
+    ambientEngine.masterGain.gain.linearRampToValueAtTime(clamped * 0.042, t + 0.15);
+  } catch {
+    // Ignore audio context state errors
+  }
+}
+
+export function stopAmbientRaceEngine(): void {
+  if (!ambientEngine) return;
+  const nodes = ambientEngine;
+  ambientEngine = null;
+  try {
+    if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
+      const t = sharedAudioCtx.currentTime;
+      nodes.masterGain.gain.cancelScheduledValues(t);
+      nodes.masterGain.gain.linearRampToValueAtTime(0.0001, t + 0.12);
+    }
+    window.setTimeout(() => {
+      try {
+        nodes.oscMain.stop();
+        nodes.oscHarm.stop();
+        nodes.oscSub.stop();
+        nodes.lfo.stop();
+        nodes.masterGain.disconnect();
+      } catch {
+        // Already stopped
+      }
+    }, 150);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+/**
+ * Triggers the bold "DRH-BRH!" startup rev and brings in the mild background F1 hum.
+ * Automatically unlocks on the very first pointer/keyboard interaction if the browser
+ * initially suspended autoplay on a fresh tab.
+ */
+export function bootstrapRaceEngineAudio(options: {
+  enabled: boolean;
+  volume: number;
+}): () => void {
+  if (!options.enabled || options.volume <= 0.01 || typeof window === 'undefined') {
+    stopAmbientRaceEngine();
+    return () => {};
+  }
+
+  let fired = false;
+  let cleanupListeners = () => {};
+
+  const fireStartupEngine = () => {
+    if (fired) return;
+    const ctx = getAudioContext();
+    if (!ctx) return;
+
+    const launch = () => {
+      if (fired) return;
+      fired = true;
+      cleanupListeners();
+      triggerPitWallSound('engine_drh_brh', {
+        enabled: true,
+        volume: options.volume,
+        forcePreview: true,
+      });
+      window.setTimeout(() => {
+        const latest = getStoredSoundPreferences();
+        if (latest.enabled) {
+          startAmbientRaceEngine(latest.volume);
+        }
+      }, 780);
+    };
+
+    if (ctx.state === 'running') {
+      launch();
+    } else {
+      void ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === 'running') {
+            launch();
+          }
+        })
+        .catch(() => {});
+    }
+  };
+
+  // 1. Try immediately on page load/reload
+  fireStartupEngine();
+
+  // 2. Fallback unlock on very first user gesture if browser blocked pre-gesture audio
+  const onGesture = () => {
+    const latest = getStoredSoundPreferences();
+    if (!latest.enabled) {
+      cleanupListeners();
+      return;
+    }
+    fireStartupEngine();
+  };
+
+  const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart'];
+  events.forEach((ev) => window.addEventListener(ev, onGesture, { passive: true }));
+  cleanupListeners = () => {
+    events.forEach((ev) => window.removeEventListener(ev, onGesture));
+  };
+
+  return cleanupListeners;
 }
 
 /**

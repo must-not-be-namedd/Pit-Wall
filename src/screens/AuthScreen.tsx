@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -9,10 +9,13 @@ import {
   Mail,
   RefreshCw,
   User as UserIcon,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { validateEmailAddress } from '../../shared/emailValidation';
 import { PitWallLogo } from '../components/MotorsportMotifs';
 import { useAuth } from '../context/AuthContext';
+import { useSound } from '../context/SoundContext';
 
 export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void }) {
   const {
@@ -28,6 +31,20 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
     refreshAuthUser,
     logout,
   } = useAuth();
+
+  const {
+    soundEnabled,
+    setSoundEnabled,
+    playCue,
+    triggerEngineRev,
+  } = useSound();
+
+  // Play the signature F1 "DRH-BRH!" rev when entering Login / Sign Up
+  useEffect(() => {
+    if (soundEnabled) {
+      playCue('engine_drh_brh');
+    }
+  }, []);
 
   const [mode, setMode] = useState<'login' | 'signup' | 'reset'>(
     isLocalPreviewHost ? 'signup' : 'login'
@@ -174,17 +191,42 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
 
   return (
     <div className="min-h-screen pitwall-grid-bg text-[#E6EBF5] flex flex-col">
-      <header className="w-full max-w-5xl mx-auto px-6 py-5 flex items-center justify-between">
+      <header className="w-full max-w-5xl mx-auto px-6 py-5 flex items-center justify-between gap-3">
         <button type="button" onClick={onBackToWelcome} aria-label="Back to Pit Wall Welcome">
           <PitWallLogo />
         </button>
-        <button
-          type="button"
-          onClick={onBackToWelcome}
-          className="text-sm text-[#94A3B8] hover:text-white transition-colors"
-        >
-          Back
-        </button>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={triggerEngineRev}
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#1E3254] text-[11px] font-display font-bold tracking-wider text-[#F9C846] transition-colors"
+            title="Play F1 engine startup rev"
+          >
+            DRH-BRH!
+          </button>
+          <button
+            type="button"
+            onClick={() => setSoundEnabled(!soundEnabled)}
+            aria-label={soundEnabled ? 'Mute race car sound' : 'Unmute race car sound'}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#1E3254] text-xs text-[#CBD5E1] hover:text-white transition-colors"
+          >
+            {soundEnabled ? (
+              <Volume2 className="w-4 h-4 text-[#22D3EE]" />
+            ) : (
+              <VolumeX className="w-4 h-4 text-[#64748B]" />
+            )}
+            <span className="font-mono-tabular text-[11px]">
+              {soundEnabled ? 'Engine ON' : 'Muted'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onBackToWelcome}
+            className="text-sm text-[#94A3B8] hover:text-white transition-colors pl-1"
+          >
+            Back
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 flex items-center justify-center px-6 py-8">
