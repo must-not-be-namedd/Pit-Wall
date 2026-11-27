@@ -1,3 +1,4 @@
+import { ThinkingLevel } from '@google/genai';
 import {
   getGeminiClient,
   markModelUnavailableAndFallback,
@@ -317,6 +318,7 @@ export async function generateRadioReply(params: {
         contents,
         config: {
           systemInstruction: RADIO_ENGINEER_SYSTEM_PROMPT,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
       const text = (resp.text ?? '').trim();
@@ -405,6 +407,7 @@ export async function streamRadioReply(params: {
         contents,
         config: {
           systemInstruction: RADIO_ENGINEER_SYSTEM_PROMPT,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
 

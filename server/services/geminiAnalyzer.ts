@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { Type } from '@google/genai';
+import { MediaResolution, ThinkingLevel, Type } from '@google/genai';
 import { z } from 'zod';
 import {
   getGeminiClient,
@@ -255,8 +255,9 @@ STRICT NON-NEGOTIABLE RULES:
 5. Distinguish observed examiner marks ("examiner_visible") from model estimates ("ai_estimate") and unknown values ("unknown"). Record visible red-pen teacher annotations, ticks, crosses, or margin notes in examinerAnnotation, and official rubric criteria (when a marking scheme is attached) in markingCriteria.
 6. Every mistake MUST cite concrete evidence from the page (quote/observation + exact Page X reference), set evidenceType ("observed" | "inferred" | "unknown"), confidence ("high" | "medium" | "low"), needsConfirmation, and a clear suggestedCorrection. Provide marksLost ONLY when directly supported by evidence; otherwise null.
 7. Generate 3 to 5 prioritised Pit-Stop Strategies grounded strictly in the observed mistakes, each with a measurable practiceActivity and expectedOutcome.
-8. Keep the radioDebrief supportive, clear, academic, and free of shaming. If preferredLanguage is "hi", write radioDebrief.summary in clear Hinglish/Hindi (Devanagari or natural Hindi) while keeping structured academic terms crisp; otherwise use clear English.
-9. Explicitly list all limitations (blurry handwriting, cropped margins, missing marking scheme, unverified cover total, etc.) in limitations[].`;
+8. Keep the radioDebrief supportive, clear, academic, and free of shaming. If preferredLanguage is "hi", write radioDebrief.summary in clear Hinglish/Hindi while keeping structured academic terms crisp; otherwise use clear English.
+9. Explicitly list all limitations (blurry handwriting, cropped margins, missing marking scheme, unverified cover total, etc.) in limitations[].
+10. BE CONCISE FOR SPEED AND CLARITY: For questions answered with full marks and no errors, keep questionText, studentAnswer, and expectedAnswer brief (<=1 short sentence or null) while preserving exact questionNumber, marks, marksSource, and page references. Reserve rich detail, verbatim evidence quotes, and step-by-step corrections for mistakes, lost marks, and uncertain items.`;
 
 export function classifyGeminiError(err: unknown): {
   code: string;
@@ -315,22 +316,35 @@ async function callGeminiWithRetry(params: {
   requestId: string;
   jobId: string;
   parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
+  thinkingLevel?: ThinkingLevel;
+  useMediaResolution?: boolean;
 }): Promise<{ data: z.infer<typeof BatchExtractionZodSchema>; modelUsed: string }> {
   const ai = getGeminiClient();
   let lastError: unknown = null;
+  let disableAdvancedConfig = false;
 
   for (let attempt = 0; attempt <= PITWALL_CONFIG.maxGeminiRetries + 1; attempt += 1) {
     const activeModel = PITWALL_CONFIG.geminiModel;
     const start = Date.now();
     try {
+      const config: Record<string, unknown> = {
+        systemInstruction: SYSTEM_INSTRUCTION,
+        responseMimeType: 'application/json',
+        responseSchema: GEMINI_RESPONSE_SCHEMA,
+      };
+      if (!disableAdvancedConfig) {
+        config.thinkingConfig = {
+          thinkingLevel: params.thinkingLevel ?? ThinkingLevel.LOW,
+        };
+        if (params.useMediaResolution !== false) {
+          config.mediaResolution = MediaResolution.MEDIA_RESOLUTION_MEDIUM;
+        }
+      }
+
       const response = await ai.models.generateContent({
         model: activeModel,
         contents: { parts: params.parts },
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          responseMimeType: 'application/json',
-          responseSchema: GEMINI_RESPONSE_SCHEMA,
-        },
+        config,
       });
 
       const rawText = (response.text ?? '').trim();
@@ -352,6 +366,16 @@ async function callGeminiWithRetry(params: {
       return { data: validated, modelUsed: activeModel };
     } catch (err) {
       lastError = err;
+      const rawMsg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      // If a fallback model rejects thinkingConfig or mediaResolution, retry cleanly without those flags
+      if (
+        !disableAdvancedConfig &&
+        (rawMsg.includes('thinking') || rawMsg.includes('media_resolution') || rawMsg.includes('invalid_argument'))
+      ) {
+        disableAdvancedConfig = true;
+        continue;
+      }
+
       const classified = classifyGeminiError(err);
       logWarn({
         requestId: params.requestId,
@@ -363,7 +387,6 @@ async function callGeminiWithRetry(params: {
         detail: `Attempt ${attempt + 1} failed: ${classified.message}`,
       });
 
-      // Automatic model fallback if the requested model is unavailable on this API key/project
       if (classified.code === 'GEMINI_MODEL_UNAVAILABLE') {
         const nextModel = markModelUnavailableAndFallback(activeModel);
         if (nextModel) {
@@ -376,7 +399,7 @@ async function callGeminiWithRetry(params: {
         throw Object.assign(new Error(classified.message), classified);
       }
       if (attempt < PITWALL_CONFIG.maxGeminiRetries) {
-        await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
       }
     }
   }
@@ -473,34 +496,67 @@ export async function analyzeUploadedExamDocuments(params: {
     if (mime === 'application/pdf') {
       flushImageGroup();
       const docPages = sheet.pageCount > 0 ? sheet.pageCount : await inspectPdfPageCount(sheet.filePath);
-      const batchPlan = planPdfPageBatches(docPages, PITWALL_CONFIG.pdfBatchPages);
-      for (const pb of batchPlan) {
-        const globalStart = runningPageCursor + pb.startPage - 1;
-        const globalEnd = runningPageCursor + pb.endPage - 1;
+
+      // Adaptive pages-per-batch: use up to 16 pages per batch while keeping each slice <= ~14 MB
+      const bytesPerPage = sheet.totalSizeBytes / Math.max(1, docPages);
+      const byteBoundedPages = Math.max(
+        4,
+        Math.floor(PITWALL_CONFIG.maxBatchPayloadBytes / Math.max(1, bytesPerPage))
+      );
+      const effectivePagesPerBatch = Math.min(PITWALL_CONFIG.pdfBatchPages, byteBoundedPages);
+
+      // Zero-copy fast path: if the entire PDF fits comfortably inside 1 batch, send original bytes directly!
+      if (docPages <= effectivePagesPerBatch && sheet.totalSizeBytes <= PITWALL_CONFIG.maxBatchPayloadBytes) {
+        const globalStart = runningPageCursor;
+        const globalEnd = runningPageCursor + docPages - 1;
         const filePath = sheet.filePath;
-        const localStart = pb.startPage;
-        const localEnd = pb.endPage;
         answerBatches.push({
           label: `${sheet.fileName} (Pages ${globalStart}–${globalEnd})`,
           startPage: globalStart,
           endPage: globalEnd,
           totalPages: 0,
           loadParts: async () => {
-            const sliceBytes = await extractPdfPageRangeFromFile({
-              filePath,
-              startPage: localStart,
-              endPage: localEnd,
-            });
+            const rawBytes = await fs.readFile(filePath);
             return [
               {
                 inlineData: {
                   mimeType: 'application/pdf',
-                  data: Buffer.from(sliceBytes).toString('base64'),
+                  data: rawBytes.toString('base64'),
                 },
               },
             ];
           },
         });
+      } else {
+        const batchPlan = planPdfPageBatches(docPages, effectivePagesPerBatch);
+        for (const pb of batchPlan) {
+          const globalStart = runningPageCursor + pb.startPage - 1;
+          const globalEnd = runningPageCursor + pb.endPage - 1;
+          const filePath = sheet.filePath;
+          const localStart = pb.startPage;
+          const localEnd = pb.endPage;
+          answerBatches.push({
+            label: `${sheet.fileName} (Pages ${globalStart}–${globalEnd})`,
+            startPage: globalStart,
+            endPage: globalEnd,
+            totalPages: 0,
+            loadParts: async () => {
+              const sliceBytes = await extractPdfPageRangeFromFile({
+                filePath,
+                startPage: localStart,
+                endPage: localEnd,
+              });
+              return [
+                {
+                  inlineData: {
+                    mimeType: 'application/pdf',
+                    data: Buffer.from(sliceBytes).toString('base64'),
+                  },
+                },
+              ];
+            },
+          });
+        }
       }
       runningPageCursor += docPages;
     } else {
@@ -590,61 +646,100 @@ export async function analyzeUploadedExamDocuments(params: {
   }
 
   let pagesProcessed = 0;
+  let batchesCompleted = 0;
   let lastModelUsed = PITWALL_CONFIG.geminiModel;
+  const orderedBatchOutputs: Array<z.infer<typeof BatchExtractionZodSchema> | null> = new Array(
+    answerBatches.length
+  ).fill(null);
 
-  for (let i = 0; i < answerBatches.length; i += 1) {
-    if (isCancelled()) {
-      throw Object.assign(new Error('Analysis cancelled by user.'), {
-        code: 'CANCELLED',
-        recoverable: false,
+  const concurrency = Math.min(PITWALL_CONFIG.batchConcurrency, answerBatches.length);
+  onProgress({
+    pagesTotal: totalAnswerPages,
+    pagesProcessed: 0,
+    batchesTotal: answerBatches.length,
+    batchesCompleted: 0,
+    stageLabel:
+      answerBatches.length === 1
+        ? `Analysing ${answerBatches[0].label} (1 fast batch · ${totalAnswerPages} page${totalAnswerPages === 1 ? '' : 's'})`
+        : `Analysing ${totalAnswerPages} pages across ${answerBatches.length} parallel batches (${concurrency} workers)`,
+  });
+
+  // Bounded concurrent worker pool: processes up to `concurrency` batches in parallel
+  // while storing outputs by original batch index so page order is strictly preserved!
+  let nextBatchIndex = 0;
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      if (isCancelled()) {
+        throw Object.assign(new Error('Analysis cancelled by user.'), {
+          code: 'CANCELLED',
+          recoverable: false,
+        });
+      }
+      const idx = nextBatchIndex;
+      if (idx >= answerBatches.length) return;
+      nextBatchIndex += 1;
+
+      const batch = answerBatches[idx];
+      const batchMediaParts = await batch.loadParts();
+
+      const promptText = [
+        `Exam Context:`,
+        `- Exam Name: ${examMetadata.examName}`,
+        `- Class: ${examMetadata.classLevel}`,
+        `- Subject: ${examMetadata.subject}`,
+        `- Exam Type: ${examMetadata.examType}`,
+        `- Date: ${examMetadata.examDate}`,
+        `- Maximum Marks: ${examMetadata.maximumMarks}`,
+        `- Preferred Debrief Language: ${examMetadata.language === 'hi' ? 'Hindi (hi)' : 'English (en)'}`,
+        `- Attached Optional Documents: ${
+          [
+            questionPapers.length > 0 ? `${questionPapers.length} Question Paper file(s)` : null,
+            markingSchemes.length > 0 ? `${markingSchemes.length} Official Marking Scheme file(s)` : null,
+          ]
+            .filter(Boolean)
+            .join(', ') || 'None (Answer sheet only)'
+        }`,
+        ``,
+        `Current Answer Sheet Batch: Batch ${idx + 1} of ${answerBatches.length}, covering original Pages ${batch.startPage} to ${batch.endPage} out of ${batch.totalPages} total answer-sheet pages.`,
+        `IMPORTANT: Cite original page numbers strictly within Page ${batch.startPage} to Page ${batch.endPage}. Extract visible questions, subquestions, red-pen examiner marks/annotations, section totals, and evidenced mistakes present in these pages. Keep full-marks answers brief; focus detailed evidence and corrections on mistakes and lost marks.`,
+        answerBatches.length === 1
+          ? `Because this is the complete paper, also provide 3–5 prioritised Pit-Stop Strategies, a concise keyInsight, and the radioDebrief.`
+          : `Also note any visible cover-page total score if shown in these pages, candidate strategies for mistakes in this batch, and keyInsight/radioDebrief if this batch contains cover/summary marks.`,
+      ].join('\n');
+
+      const { data: batchResult, modelUsed } = await callGeminiWithRetry({
+        requestId,
+        jobId,
+        parts: [{ text: promptText }, ...referenceParts, ...batchMediaParts],
+        thinkingLevel: ThinkingLevel.LOW,
+        useMediaResolution: true,
+      });
+
+      orderedBatchOutputs[idx] = batchResult;
+      lastModelUsed = modelUsed;
+
+      pagesProcessed += batch.endPage - batch.startPage + 1;
+      batchesCompleted += 1;
+      onProgress({
+        pagesTotal: totalAnswerPages,
+        pagesProcessed,
+        batchesTotal: answerBatches.length,
+        batchesCompleted,
+        stageLabel:
+          batchesCompleted < answerBatches.length
+            ? `Completed ${batchesCompleted} of ${answerBatches.length} batches (${pagesProcessed}/${totalAnswerPages} pages)`
+            : `All ${totalAnswerPages} pages extracted — reconciling debrief`,
       });
     }
+  };
 
-    const batch = answerBatches[i];
-    onProgress({
-      pagesTotal: totalAnswerPages,
-      pagesProcessed,
-      batchesTotal: answerBatches.length,
-      batchesCompleted: i,
-      stageLabel: `Analysing ${batch.label} (Batch ${i + 1} of ${answerBatches.length})`,
-    });
+  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
 
-    // Materialize ONLY the current batch's bytes so RAM stays bounded across 45+ page documents
-    const batchMediaParts = await batch.loadParts();
+  // Merge deterministically in exact 1-based original batch/page order
+  for (let i = 0; i < orderedBatchOutputs.length; i += 1) {
+    const batchResult = orderedBatchOutputs[i];
+    if (!batchResult) continue;
 
-    const promptText = [
-      `Exam Context:`,
-      `- Exam Name: ${examMetadata.examName}`,
-      `- Class: ${examMetadata.classLevel}`,
-      `- Subject: ${examMetadata.subject}`,
-      `- Exam Type: ${examMetadata.examType}`,
-      `- Date: ${examMetadata.examDate}`,
-      `- Maximum Marks: ${examMetadata.maximumMarks}`,
-      `- Preferred Debrief Language: ${examMetadata.language === 'hi' ? 'Hindi (hi)' : 'English (en)'}`,
-      `- Attached Optional Documents: ${
-        [
-          questionPapers.length > 0 ? `${questionPapers.length} Question Paper file(s)` : null,
-          markingSchemes.length > 0 ? `${markingSchemes.length} Official Marking Scheme file(s)` : null,
-        ]
-          .filter(Boolean)
-          .join(', ') || 'None (Answer sheet only)'
-      }`,
-      ``,
-      `Current Answer Sheet Batch: Batch ${i + 1} of ${answerBatches.length}, covering original Pages ${batch.startPage} to ${batch.endPage} out of ${batch.totalPages} total answer-sheet pages.`,
-      `IMPORTANT: Cite original page numbers strictly within Page ${batch.startPage} to Page ${batch.endPage}. Extract all visible questions, subquestions, student answers, red-pen examiner ticks/marks/annotations, section totals, and evidenced mistakes present in these pages. Do not guess pages outside this range.`,
-      answerBatches.length === 1
-        ? `Because this is the complete paper, also provide 3–5 prioritised Pit-Stop Strategies, a concise keyInsight, and the radioDebrief.`
-        : `Also note any visible cover-page total score if shown in these pages, and candidate strategies for mistakes found in this batch.`,
-    ].join('\n');
-
-    const { data: batchResult, modelUsed } = await callGeminiWithRetry({
-      requestId,
-      jobId,
-      parts: [{ text: promptText }, ...referenceParts, ...batchMediaParts],
-    });
-    lastModelUsed = modelUsed;
-
-    // Merge deterministically preserving page order
     if (
       mergedCandidate.observedTotalMarksObtained === null &&
       typeof batchResult.observedTotalMarksObtained === 'number'
@@ -676,18 +771,6 @@ export async function analyzeUploadedExamDocuments(params: {
     if (!mergedCandidate.radioDebrief && batchResult.radioDebrief?.summary) {
       mergedCandidate.radioDebrief = batchResult.radioDebrief;
     }
-
-    pagesProcessed += batch.endPage - batch.startPage + 1;
-    onProgress({
-      pagesTotal: totalAnswerPages,
-      pagesProcessed,
-      batchesTotal: answerBatches.length,
-      batchesCompleted: i + 1,
-      stageLabel:
-        i + 1 < answerBatches.length
-          ? `Completed Batch ${i + 1} of ${answerBatches.length} (${pagesProcessed}/${totalAnswerPages} pages)`
-          : `All ${totalAnswerPages} pages extracted — consolidating debrief`,
-    });
   }
 
   // Verify every single page was processed (never claim full analysis if incomplete)
@@ -698,8 +781,15 @@ export async function analyzeUploadedExamDocuments(params: {
     );
   }
 
-  // If multi-batch document produced scattered strategies, consolidate into 3-5 clean prioritised strategies
-  if (answerBatches.length > 1 && mergedCandidate.mistakes!.length > 0) {
+  // Only invoke a fast MINIMAL-thinking synthesis call on multi-batch docs if strategies/debrief actually need consolidation
+  const needsMultiBatchSynthesis =
+    answerBatches.length > 1 &&
+    mergedCandidate.mistakes!.length > 0 &&
+    ((mergedCandidate.strategies?.length ?? 0) < 3 ||
+      (mergedCandidate.strategies?.length ?? 0) > 6 ||
+      !mergedCandidate.radioDebrief?.summary);
+
+  if (needsMultiBatchSynthesis) {
     try {
       const synthesisPrompt = [
         `Consolidate the multi-batch examination findings for ${examMetadata.examName} (${examMetadata.subject}, ${examMetadata.classLevel}, Max Marks ${examMetadata.maximumMarks}) into:`,
@@ -724,6 +814,8 @@ export async function analyzeUploadedExamDocuments(params: {
         requestId,
         jobId,
         parts: [{ text: synthesisPrompt }],
+        thinkingLevel: ThinkingLevel.MINIMAL,
+        useMediaResolution: false,
       });
       lastModelUsed = modelUsed;
 

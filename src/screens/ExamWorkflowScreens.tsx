@@ -1110,6 +1110,9 @@ export function LiveAnalysisScreen({
   const [persisting, setPersisting] = useState(false);
   const [persistError, setPersistError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState<number>(() =>
+    Math.max(0, Math.round((Date.now() - new Date(initialJob.createdAt).getTime()) / 1000))
+  );
   const savedAttemptIdRef = useRef<string | null>(null);
 
   const isFailed =
@@ -1156,7 +1159,11 @@ export function LiveAnalysisScreen({
 
     let active = true;
     let pollCount = 0;
-    const maxPolls = 240; // Bounded polling (~8 minutes max for large multi-batch 45+ page PDFs)
+    const maxPolls = 480; // Bounded 1s polling (~8 minutes max for very large 60+ page PDFs)
+
+    const clockTimer = setInterval(() => {
+      setElapsedSec(Math.max(0, Math.round((Date.now() - new Date(job.createdAt).getTime()) / 1000)));
+    }, 1000);
 
     const timer = setInterval(async () => {
       if (!active) return;
@@ -1185,10 +1192,11 @@ export function LiveAnalysisScreen({
         if (!active) return;
         setPollError(err instanceof Error ? err.message : 'Connection interrupted while checking analysis status.');
       }
-    }, 2000);
+    }, 1000);
 
     return () => {
       active = false;
+      clearInterval(clockTimer);
       clearInterval(timer);
     };
   }, [job.jobId, job.status]);
@@ -1353,7 +1361,8 @@ export function LiveAnalysisScreen({
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[#1E3254]">
           <div className="text-xs font-mono-tabular text-[#64748B]">
-            Job ID: {job.jobId}
+            Job ID: {job.jobId} · Elapsed: {String(Math.floor(elapsedSec / 60)).padStart(2, '0')}:
+            {String(elapsedSec % 60).padStart(2, '0')}
             {job.retryCount ? ` · Retries: ${job.retryCount}` : ''}
           </div>
 

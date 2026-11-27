@@ -105,11 +105,15 @@ export const PITWALL_CONFIG = {
   get geminiModel(): string {
     return modelState.selectedModel;
   },
-  analysisVersion: 'pitwall-v2.0.0',
-  /** Number of PDF pages processed per multimodal Gemini batch to avoid truncation or token overflow */
-  pdfBatchPages: Math.max(1, Math.min(20, Number(process.env.PITWALL_PDF_BATCH_PAGES) || 8)),
+  analysisVersion: 'pitwall-v2.1.0',
+  /** Number of PDF pages processed per multimodal Gemini batch (16 pages leverages 1M context cleanly) */
+  pdfBatchPages: Math.max(1, Math.min(24, Number(process.env.PITWALL_PDF_BATCH_PAGES) || 16)),
+  /** Soft byte ceiling per PDF batch slice (14 MB) to keep network upload & vision encoding fast */
+  maxBatchPayloadBytes: 14 * 1024 * 1024,
+  /** Bounded parallel Gemini batch workers for multi-batch long documents (preserves page order on merge) */
+  batchConcurrency: Math.max(1, Math.min(4, Number(process.env.PITWALL_BATCH_CONCURRENCY) || 3)),
   /** Number of separate image pages grouped per multimodal Gemini batch */
-  imageBatchCount: Math.max(1, Math.min(12, Number(process.env.PITWALL_IMAGE_BATCH_COUNT) || 6)),
+  imageBatchCount: Math.max(1, Math.min(12, Number(process.env.PITWALL_IMAGE_BATCH_COUNT) || 8)),
   /** Chunk size for resumable binary uploads (2 MB chunks keep every HTTP request well below Cloud Run 32 MB limit) */
   uploadChunkBytes: 2 * 1024 * 1024,
   /** Max chunks per upload session (250 * 2 MB = 500 MB protocol support) */
