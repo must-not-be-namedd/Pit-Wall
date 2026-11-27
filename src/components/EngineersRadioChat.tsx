@@ -248,6 +248,9 @@ export function EngineersRadioChat({
     setErrorMsg(null);
     setLastFailedPrompt(null);
     setInput('');
+    // Stop any previous spoken turn cleanly and fire push-to-talk radio chirp
+    stopRadioDebrief();
+    setSpeakingTurnId(null);
     playCue('radio_ptt');
 
     const userTurn: RadioChatTurn = {
@@ -307,19 +310,40 @@ export function EngineersRadioChat({
       if (controller.signal.aborted || manualStopHandledRef.current) return;
 
       const finalContent = (result.fullText || accumulated).trim();
-      if (finalContent) {
-        const engineerTurn: RadioChatTurn = {
-          id: `e_${Date.now()}`,
-          role: 'engineer',
-          content: finalContent,
-          createdAt: new Date().toISOString(),
-          suggestedFollowUps: result.suggestedFollowUps,
-          groundedAttemptId: activeAttempt?.attemptId ?? null,
-        };
-        setTurns((prev) => [...prev, engineerTurn]);
-        if (result.suggestedFollowUps.length > 0) {
-          setFollowUpChips(result.suggestedFollowUps);
+      if (!finalContent) {
+        setErrorMsg('Engineer’s Radio returned an empty transmission. Click Retry to resend.');
+        setLastFailedPrompt(question);
+        playCue('alert');
+        return;
+      }
+
+      const engineerTurn: RadioChatTurn = {
+        id: `e_${Date.now()}`,
+        role: 'engineer',
+        content: finalContent,
+        createdAt: new Date().toISOString(),
+        suggestedFollowUps: result.suggestedFollowUps,
+        groundedAttemptId: activeAttempt?.attemptId ?? null,
+      };
+      setTurns((prev) => [...prev, engineerTurn]);
+      if (result.suggestedFollowUps.length > 0) {
+        setFollowUpChips(result.suggestedFollowUps);
+      }
+
+      // Automatically speak Engineer's Radio reply aloud whenever sound is enabled
+      if (soundEnabled && isSpeechSupported()) {
+        const started = speakRadioDebrief({
+          text: sanitizeRadioPlainText(finalContent),
+          language: profile?.preferredLanguage || 'en',
+          soundEnabled,
+          volume,
+          skipChime: true,
+          onEnd: () => setSpeakingTurnId(null),
+        });
+        if (started) {
+          setSpeakingTurnId(engineerTurn.id);
         }
+      } else {
         playCue('confirm');
       }
     } catch (err) {

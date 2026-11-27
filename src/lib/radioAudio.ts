@@ -1,16 +1,14 @@
 import { triggerPitWallSound } from './soundEngine';
 
 /**
- * Original, user-triggered race-engineer radio chime and reliable Speech Synthesis debrief.
- * Strictly user-triggered — NEVER autoplays.
- *
- * Uses sentence chunking + monotonic playback token so Stop Radio cancels immediately
- * and reliably on Chromium/Windows without getting stuck mid-utterance.
+ * Reliable, Chromium/Windows-safe Race Engineer Speech Synthesis playback.
+ * Avoids the Chromium `pause()`-before-`cancel()` bug that silently wedges subsequent utterances.
  */
 
 let activePlaybackToken = 0;
 let currentUtterance: SpeechSynthesisUtterance | null = null;
 let activeOnEnd: (() => void) | null = null;
+let pendingSpeakTimer: number | null = null;
 
 export function playRadioTelemetryChime(volume?: number): void {
   triggerPitWallSound('radio_ptt', { enabled: true, volume, forcePreview: true });
@@ -25,16 +23,23 @@ export function isRadioSpeaking(): boolean {
   return Boolean(currentUtterance || window.speechSynthesis.speaking || window.speechSynthesis.pending);
 }
 
+function clearPendingTimer(): void {
+  if (pendingSpeakTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(pendingSpeakTimer);
+    pendingSpeakTimer = null;
+  }
+}
+
 export function stopRadioDebrief(): void {
   activePlaybackToken += 1;
+  clearPendingTimer();
   const finishCb = activeOnEnd;
   activeOnEnd = null;
   currentUtterance = null;
 
   if (isSpeechSupported()) {
     try {
-      // Calling pause() before cancel() avoids a Chromium/Windows bug where cancel() alone stalls
-      window.speechSynthesis.pause();
+      // Cancel cleanly WITHOUT calling pause() so Chromium never leaves the synth engine wedged
       window.speechSynthesis.cancel();
     } catch {
       // Ignore browser speech state errors
@@ -45,7 +50,7 @@ export function stopRadioDebrief(): void {
 
 function splitIntoSpeechChunks(cleanText: string): string[] {
   const sentences = cleanText
-    .split(/(?<=[.!?।])\s+/)
+    .split(/(?<=[.!?।])\s+|\n+/)
     .map((s) => s.trim())
     .filter(Boolean);
 
@@ -59,7 +64,6 @@ function splitIntoSpeechChunks(cleanText: string): string[] {
       if (s.length <= 180) {
         buf = s;
       } else {
-        // Hard wrap overly long clauses
         for (let i = 0; i < s.length; i += 170) {
           chunks.push(s.slice(i, i + 170).trim());
         }
@@ -71,11 +75,32 @@ function splitIntoSpeechChunks(cleanText: string): string[] {
   return chunks.length > 0 ? chunks : [cleanText.slice(0, 180)];
 }
 
+function pickVoice(language: 'en' | 'hi'): SpeechSynthesisVoice | null {
+  if (!isSpeechSupported()) return null;
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices || voices.length === 0) return null;
+  if (language === 'hi') {
+    return (
+      voices.find((v) => v.lang.toLowerCase().startsWith('hi')) ||
+      voices.find((v) => v.lang.toLowerCase().includes('en-in')) ||
+      voices[0]
+    );
+  }
+  return (
+    voices.find((v) => /google|microsoft|natural/i.test(v.name) && v.lang.toLowerCase().startsWith('en')) ||
+    voices.find((v) => v.lang.toLowerCase().startsWith('en-gb')) ||
+    voices.find((v) => v.lang.toLowerCase().startsWith('en-in')) ||
+    voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
+    voices[0]
+  );
+}
+
 export function speakRadioDebrief(params: {
   text: string;
   language: 'en' | 'hi';
   soundEnabled: boolean;
   volume?: number;
+  skipChime?: boolean;
   onEnd?: () => void;
 }): boolean {
   if (!isSpeechSupported()) return false;
@@ -83,10 +108,13 @@ export function speakRadioDebrief(params: {
   // Cancel any prior speech cleanly first
   stopRadioDebrief();
 
-  const cleanText = params.text.replace(/[#*_`>]/g, ' ').replace(/\s+/g, ' ').trim();
+  const cleanText = params.text
+    .replace(/[#*_`>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!cleanText) return false;
 
-  if (params.soundEnabled) {
+  if (params.soundEnabled && !params.skipChime) {
     playRadioTelemetryChime(params.volume);
   }
 
@@ -107,12 +135,14 @@ export function speakRadioDebrief(params: {
 
     const utterance = new SpeechSynthesisUtterance(chunks[idx]);
     idx += 1;
-    utterance.lang = params.language === 'hi' ? 'hi-IN' : 'en-IN';
-    utterance.rate = 0.98;
-    utterance.pitch = 1.0;
-    if (typeof params.volume === 'number') {
-      utterance.volume = Math.max(0.1, Math.min(1, params.volume));
+    utterance.lang = params.language === 'hi' ? 'hi-IN' : 'en-GB';
+    const voice = pickVoice(params.language);
+    if (voice) {
+      utterance.voice = voice;
     }
+    utterance.rate = 1.02;
+    utterance.pitch = 1.0;
+    utterance.volume = typeof params.volume === 'number' ? Math.max(0.25, Math.min(1, params.volume)) : 0.9;
 
     currentUtterance = utterance;
 
@@ -129,12 +159,23 @@ export function speakRadioDebrief(params: {
     };
 
     try {
+      // Ensure Chromium speech synthesis is unpaused before speaking
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
       window.speechSynthesis.speak(utterance);
     } catch {
       stopRadioDebrief();
     }
   };
 
-  speakNext();
+  // Small 45ms delay lets Chromium flush cancel() before queueing the fresh utterance
+  pendingSpeakTimer = window.setTimeout(() => {
+    pendingSpeakTimer = null;
+    if (token === activePlaybackToken) {
+      speakNext();
+    }
+  }, 45);
+
   return true;
 }

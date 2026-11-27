@@ -313,8 +313,8 @@ export async function generateRadioReply(params: {
         contents,
         config: {
           systemInstruction: RADIO_ENGINEER_SYSTEM_PROMPT,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          maxOutputTokens: 320,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          maxOutputTokens: 1024,
         },
       });
       const text = (resp.text ?? '').trim();
@@ -403,8 +403,8 @@ export async function streamRadioReply(params: {
         contents,
         config: {
           systemInstruction: RADIO_ENGINEER_SYSTEM_PROMPT,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          maxOutputTokens: 320,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+          maxOutputTokens: 1024,
         },
       });
 
@@ -427,6 +427,31 @@ export async function streamRadioReply(params: {
         if (piece) {
           emittedChars += piece.length;
           params.onDelta(piece);
+        }
+      }
+
+      // Guarantee every question receives a non-empty answer: if stream yielded 0 text chars, fall back cleanly
+      if (emittedChars === 0 && !params.isClientAborted()) {
+        logWarn({
+          requestId: params.requestId,
+          operation: 'radio.chat.stream.empty_fallback',
+          modelId: activeModel,
+          detail: 'Stream yielded 0 text characters; retrying via direct generateContent.',
+        });
+        const fallbackResp = await ai.models.generateContent({
+          model: activeModel,
+          contents,
+          config: {
+            systemInstruction: RADIO_ENGINEER_SYSTEM_PROMPT,
+            maxOutputTokens: 1024,
+          },
+        });
+        const fallbackText = (fallbackResp.text ?? '').trim();
+        if (fallbackText && !params.isClientAborted()) {
+          emittedChars = fallbackText.length;
+          params.onDelta(fallbackText);
+        } else if (!params.isClientAborted()) {
+          throw new Error('Engineer’s Radio received an empty response. Please try again.');
         }
       }
 
