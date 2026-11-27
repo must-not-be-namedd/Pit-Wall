@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Database, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import type {
   AnalysisJobResponse,
   DailyActivityRecord,
@@ -20,11 +20,9 @@ import {
   buildAllDemoDataset,
   confirmDemoMistake,
   getDemoAttemptIdForSubject,
-  getStoredDemoMode,
   hydrateUnverifiedAttemptForDemo,
   hydrateUnverifiedDetailForDemo,
   isDemoAttemptId,
-  setStoredDemoMode,
   toggleDemoStrategy,
 } from './lib/demoMockData';
 import {
@@ -94,27 +92,10 @@ function PitWallAppContent() {
   >({});
   const [loadingProgressDetails, setLoadingProgressDetails] = useState(false);
 
-  // Demo Telemetry Showcase Mode (pre-populates all 12 dropdown subjects & hydrates unverified scores)
-  const [demoMode, setDemoMode] = useState<boolean>(() => getStoredDemoMode());
+  // Seamless 12-subject baseline telemetry (always available cleanly behind the scenes)
+  const demoMode = true;
   const [demoRevision, setDemoRevision] = useState(0);
   const [hiddenDemoIds, setHiddenDemoIds] = useState<Set<string>>(() => new Set());
-
-  const handleToggleDemoMode = () => {
-    const next = !demoMode;
-    setDemoMode(next);
-    setStoredDemoMode(next);
-    if (!next && selectedAttempt && isDemoAttemptId(selectedAttempt.attemptId)) {
-      setSelectedAttempt(null);
-      if (
-        route === 'debrief_overview' ||
-        route === 'debrief_mistakes' ||
-        route === 'debrief_strategy' ||
-        route === 'debrief_radio'
-      ) {
-        setRoute('history');
-      }
-    }
-  };
 
   const demoDataset = useMemo(
     () => buildAllDemoDataset(firebaseUser?.uid || 'demo_driver', profile?.classLevel || 'Class 12'),
@@ -490,28 +471,6 @@ function PitWallAppContent() {
       userEmail={firebaseUser?.email ?? null}
       pageTitle={pageMeta[route].title}
       pageSubtitle={pageMeta[route].subtitle}
-      headerAction={
-        <button
-          type="button"
-          onClick={handleToggleDemoMode}
-          title={
-            demoMode
-              ? 'Demo Telemetry ON: 12 subjects & verified scores active for demo. Click to show only uploaded papers.'
-              : 'Demo Telemetry OFF: Showing only uploaded papers. Click to enable 12-subject demo telemetry.'
-          }
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono-tabular font-semibold transition-colors ${
-            demoMode
-              ? 'bg-[#102A56] border-[#00A9A5]/60 text-[#22D3EE] hover:bg-[#16366C]'
-              : 'bg-[#0E1A30] border-[#1E3254] text-[#94A3B8] hover:text-white'
-          }`}
-        >
-          <Database className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Demo Data:</span>
-          <span className={demoMode ? 'text-[#F9C846]' : 'text-[#64748B]'}>
-            {demoMode ? 'ON' : 'OFF'}
-          </span>
-        </button>
-      }
     >
       {route === 'dashboard' && (
         <DashboardScreen
@@ -530,10 +489,6 @@ function PitWallAppContent() {
           initialMetadata={draftMetadata}
           initialInputMode={draftInputMode}
           onOpenDemoForSubject={(subject) => {
-            if (!demoMode) {
-              setDemoMode(true);
-              setStoredDemoMode(true);
-            }
             void openAttempt(getDemoAttemptIdForSubject(subject), 'overview');
           }}
           onContinue={(meta, mode) => {
@@ -623,7 +578,7 @@ function PitWallAppContent() {
               <div>
                 <div className="text-xs font-semibold text-white">Grounded Examination Report</div>
                 <div className="text-xs text-[#94A3B8]">
-                  Select any saved or demo subject report for Engineer’s Radio to inspect in detail.
+                  Select an examination report for Engineer’s Radio to inspect.
                 </div>
               </div>
               <select

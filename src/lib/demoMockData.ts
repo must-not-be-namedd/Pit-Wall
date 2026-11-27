@@ -1066,7 +1066,7 @@ function buildHydratedDemoAttempt(params: {
   const slug = seed.subject.toLowerCase().replace(/[^a-z0-9]+/g, '_');
   const attemptId = `demo_${slug}_lap${lap}`;
   const examType = lap === 1 ? 'Unit Test' : 'Mid-Term';
-  const examName = `${seed.subject} — ${lap === 1 ? 'Unit Test 1' : 'Mid-Term Mock'} (Demo)`;
+  const examName = `${seed.subject} — ${lap === 1 ? 'Unit Test 1' : 'Mid-Term'}`;
   const examDate = daysAgoDate(dateDaysAgo);
   const marksObtained = lap === 1 ? seed.lap1Score : seed.lap2Score;
   const marksLost = seed.maxMarks - marksObtained;
@@ -1168,7 +1168,7 @@ function buildHydratedDemoAttempt(params: {
     marksSource: 'examiner_visible',
     inputMode: 'upload',
     analysisStatus: 'completed',
-    analysisVersion: 'pitwall-demo-v2.2',
+    analysisVersion: 'pitwall-v2.2.0',
     modelId: 'gemini-4-hydrogen',
     keyInsight,
     overallBand: summary.overallBand,

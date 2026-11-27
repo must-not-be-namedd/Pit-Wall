@@ -21,8 +21,33 @@ import { streamEngineersRadioChat } from '../lib/apiClient';
 import { isSpeechSupported, speakRadioDebrief, stopRadioDebrief } from '../lib/radioAudio';
 import { useSound } from '../context/SoundContext';
 
+function sanitizeRadioPlainText(raw: string): string {
+  return raw
+    // Convert common LaTeX fractions and functions into plain readable English
+    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)')
+    .replace(/\\sqrt\{([^{}]+)\}/g, 'sqrt($1)')
+    .replace(/\\int(?:_([^\s^]+))?(?:\^([^\s]+))?/g, 'integral ')
+    .replace(/\\(sin|cos|tan|cot|sec|csc|log|ln)\b/g, '$1')
+    .replace(/\\pi\b/g, 'pi')
+    .replace(/\\theta\b/g, 'theta')
+    .replace(/\\times\b/g, 'x')
+    .replace(/\\cdot\b/g, '*')
+    .replace(/\\ge\b|\\geq\b/g, '>=')
+    .replace(/\\le\b|\\leq\b/g, '<=')
+    .replace(/\\neq\b/g, '!=')
+    .replace(/\\pm\b/g, '+/-')
+    .replace(/\\(left|right|Big|big|Bigg|bigg|text|mathrm|displaystyle)\b/g, '')
+    .replace(/\\[,;:!]/g, ' ')
+    .replace(/\$\$/g, '')
+    .replace(/\$/g, '')
+    .replace(/^\s*---+\s*$/gm, '')
+    .replace(/\{([^{}]{1,24})\}/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
 function renderFormattedMessage(text: string): React.ReactNode {
-  const lines = text.split('\n');
+  const cleaned = sanitizeRadioPlainText(text);
+  const lines = cleaned.split('\n');
   const elements: React.ReactNode[] = [];
   let keyCounter = 0;
 
@@ -381,7 +406,7 @@ export function EngineersRadioChat({
       return;
     }
     const started = speakRadioDebrief({
-      text: turn.content,
+      text: sanitizeRadioPlainText(turn.content),
       language: profile?.preferredLanguage || 'en',
       soundEnabled,
       volume,

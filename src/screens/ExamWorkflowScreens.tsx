@@ -408,7 +408,7 @@ export function ExamSetupScreen({
               }}
               className="inline-flex items-center gap-2 px-4 py-3 rounded-lg bg-[#081020] hover:bg-[#102A56] border border-[#00A9A5]/60 text-[#22D3EE] text-xs sm:text-sm font-semibold transition-colors"
             >
-              Load Instant {subject === 'Other' ? 'Mathematics' : subject} Demo Report
+              Quick-Open {subject === 'Other' ? 'Mathematics' : subject} Telemetry
             </button>
           )}
           <button
