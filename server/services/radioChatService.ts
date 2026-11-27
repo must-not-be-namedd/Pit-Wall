@@ -313,8 +313,8 @@ export async function generateRadioReply(params: {
         contents,
         config: {
           systemInstruction: RADIO_ENGINEER_SYSTEM_PROMPT,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          maxOutputTokens: 1024,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          maxOutputTokens: 2048,
         },
       });
       const text = (resp.text ?? '').trim();
@@ -403,8 +403,8 @@ export async function streamRadioReply(params: {
         contents,
         config: {
           systemInstruction: RADIO_ENGINEER_SYSTEM_PROMPT,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-          maxOutputTokens: 1024,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          maxOutputTokens: 2048,
         },
       });
 
