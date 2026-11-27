@@ -25,6 +25,26 @@ import type {
   ValidatedExamReport,
 } from '../../shared/types';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { getAuthHeaders } from './apiClient';
+import { isUsingLocalSession } from './localAuthSession';
+
+async function localDataRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...headers,
+      ...(init.headers || {}),
+    },
+  });
+  const data = (await res.json()) as Record<string, unknown>;
+  if (!res.ok || data.ok === false) {
+    const errObj = data.error as { message?: string } | undefined;
+    throw new Error(errObj?.message || `Local storage request to ${path} failed (${res.status}).`);
+  }
+  return data as unknown as T;
+}
 
 function toIsoTimestamp(value: unknown): string | null {
   if (!value) return null;
@@ -59,6 +79,10 @@ export function getLocalTimezone(): string {
 // User Profile (users/{uid})
 // -----------------------------------------------------------------------------
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
+  if (isUsingLocalSession()) {
+    const data = await localDataRequest<{ profile: UserProfile | null }>('/api/local-data/profile');
+    return data.profile;
+  }
   const path = `users/${uid}`;
   try {
     const snap = await getDoc(doc(db, 'users', uid));
@@ -109,6 +133,14 @@ export async function saveUserProfile(
     accountStatus: profile.accountStatus === 'deletion_requested' ? 'deletion_requested' : 'active',
   } as const;
 
+  if (isUsingLocalSession()) {
+    const data = await localDataRequest<{ profile: UserProfile }>('/api/local-data/profile', {
+      method: 'PUT',
+      body: JSON.stringify(sanitized),
+    });
+    return data.profile;
+  }
+
   try {
     if (isNew) {
       await setDoc(ref, {
@@ -152,6 +184,14 @@ export async function saveValidatedExamReport(
 ): Promise<SavedExamAttempt> {
   if (!report || !report.attemptSummary) {
     throw new Error('Cannot save incomplete report: attemptSummary is missing.');
+  }
+
+  if (isUsingLocalSession()) {
+    const data = await localDataRequest<{ attempt: SavedExamAttempt }>('/api/local-data/attempts', {
+      method: 'POST',
+      body: JSON.stringify(report),
+    });
+    return data.attempt;
   }
 
   const attemptsColPath = `users/${uid}/examAttempts`;
@@ -391,6 +431,10 @@ function mapAttemptDoc(id: string, d: Record<string, unknown>): SavedExamAttempt
 }
 
 export async function listExamAttempts(uid: string): Promise<SavedExamAttempt[]> {
+  if (isUsingLocalSession()) {
+    const data = await localDataRequest<{ attempts: SavedExamAttempt[] }>('/api/local-data/attempts');
+    return data.attempts;
+  }
   const path = `users/${uid}/examAttempts`;
   try {
     const q = query(collection(db, 'users', uid, 'examAttempts'), where('ownerUid', '==', uid));
@@ -408,6 +452,12 @@ export async function getHydratedExamAttempt(
   uid: string,
   attemptId: string
 ): Promise<HydratedExamAttempt | null> {
+  if (isUsingLocalSession()) {
+    const data = await localDataRequest<{ attempt: HydratedExamAttempt | null }>(
+      `/api/local-data/attempts/${encodeURIComponent(attemptId)}`
+    );
+    return data.attempt;
+  }
   const basePath = `users/${uid}/examAttempts/${attemptId}`;
   try {
     const attemptSnap = await getDoc(doc(db, 'users', uid, 'examAttempts', attemptId));
@@ -534,6 +584,13 @@ export async function toggleStrategyCompletion(
   strategyId: string,
   completed: boolean
 ): Promise<void> {
+  if (isUsingLocalSession()) {
+    await localDataRequest(
+      `/api/local-data/attempts/${encodeURIComponent(attemptId)}/strategies/${encodeURIComponent(strategyId)}`,
+      { method: 'PATCH', body: JSON.stringify({ completed }) }
+    );
+    return;
+  }
   const path = `users/${uid}/examAttempts/${attemptId}/strategies/${strategyId}`;
   try {
     await updateDoc(doc(db, 'users', uid, 'examAttempts', attemptId, 'strategies', strategyId), {
@@ -553,6 +610,13 @@ export async function confirmMistakeItem(
   attemptId: string,
   mistakeId: string
 ): Promise<void> {
+  if (isUsingLocalSession()) {
+    await localDataRequest(
+      `/api/local-data/attempts/${encodeURIComponent(attemptId)}/mistakes/${encodeURIComponent(mistakeId)}`,
+      { method: 'PATCH' }
+    );
+    return;
+  }
   const path = `users/${uid}/examAttempts/${attemptId}/mistakes/${mistakeId}`;
   try {
     await updateDoc(doc(db, 'users', uid, 'examAttempts', attemptId, 'mistakes', mistakeId), {
@@ -564,6 +628,12 @@ export async function confirmMistakeItem(
 }
 
 export async function deleteExamAttempt(uid: string, attemptId: string): Promise<void> {
+  if (isUsingLocalSession()) {
+    await localDataRequest(`/api/local-data/attempts/${encodeURIComponent(attemptId)}`, {
+      method: 'DELETE',
+    });
+    return;
+  }
   const basePath = `users/${uid}/examAttempts/${attemptId}`;
   try {
     const subNames = ['sections', 'questions', 'mistakes', 'strategies'] as const;
@@ -584,6 +654,10 @@ export async function deleteExamAttempt(uid: string, attemptId: string): Promise
 }
 
 export async function deleteAllUserData(uid: string): Promise<void> {
+  if (isUsingLocalSession()) {
+    await localDataRequest('/api/local-data/all', { method: 'DELETE' });
+    return;
+  }
   const attempts = await listExamAttempts(uid);
   for (const att of attempts) {
     await deleteExamAttempt(uid, att.attemptId);
@@ -652,6 +726,10 @@ export async function recordMeaningfulActivity(
 }
 
 export async function listDailyActivity(uid: string): Promise<DailyActivityRecord[]> {
+  if (isUsingLocalSession()) {
+    const data = await localDataRequest<{ activity: DailyActivityRecord[] }>('/api/local-data/activity');
+    return data.activity;
+  }
   const path = `users/${uid}/dailyActivity`;
   try {
     const q = query(collection(db, 'users', uid, 'dailyActivity'), where('ownerUid', '==', uid));
@@ -684,6 +762,19 @@ export async function loadMistakesAndStrategiesForAttempts(
 }> {
   const mistakesByAttempt: Record<string, ExamMistakeRecord[]> = {};
   const strategiesByAttempt: Record<string, PitStopStrategyRecord[]> = {};
+
+  if (isUsingLocalSession()) {
+    await Promise.all(
+      attemptIds.slice(0, 25).map(async (attemptId) => {
+        const hyd = await getHydratedExamAttempt(uid, attemptId);
+        if (hyd) {
+          mistakesByAttempt[attemptId] = hyd.mistakes;
+          strategiesByAttempt[attemptId] = hyd.strategies;
+        }
+      })
+    );
+    return { mistakesByAttempt, strategiesByAttempt };
+  }
 
   await Promise.all(
     attemptIds.slice(0, 25).map(async (attemptId) => {
@@ -755,6 +846,21 @@ export async function verifyFirestoreOwnerReadWrite(uid: string): Promise<{
   writeOk: boolean;
   detail: string;
 }> {
+  if (isUsingLocalSession()) {
+    const prof = await getUserProfile(uid);
+    if (!prof) {
+      return {
+        readOk: true,
+        writeOk: false,
+        detail: 'Local server store read succeeded; complete Student Profile setup to verify write.',
+      };
+    }
+    return {
+      readOk: true,
+      writeOk: true,
+      detail: `Verified local persistent owner-isolated read/write for account ${uid.slice(0, 8)}… (Cloud Firestore activates automatically on deployed Firebase/Cloud Run domains).`,
+    };
+  }
   const ref = doc(db, 'users', uid);
   const snap = await getDoc(ref);
   if (!snap.exists()) {

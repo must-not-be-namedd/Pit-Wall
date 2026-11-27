@@ -12,6 +12,7 @@ import type {
   UploadSessionStatus,
 } from '../../shared/types';
 import { auth } from './firebase';
+import { getLocalAuthSession, type LocalAuthSession } from './localAuthSession';
 
 const DEFAULT_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks for large file support
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
@@ -27,11 +28,17 @@ export interface ApiErrorShape extends Error {
   endpoint?: string;
 }
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
+export async function getAuthHeaders(): Promise<Record<string, string>> {
   const user = auth.currentUser;
-  if (!user) return {};
-  const token = await user.getIdToken();
-  return { Authorization: `Bearer ${token}` };
+  if (user) {
+    const token = await user.getIdToken();
+    return { Authorization: `Bearer ${token}` };
+  }
+  const local = getLocalAuthSession();
+  if (local?.token) {
+    return { Authorization: `Bearer ${local.token}` };
+  }
+  return {};
 }
 
 async function fetchWithTimeout(
@@ -649,4 +656,48 @@ export async function streamEngineersRadioChat(params: {
   }
 
   return { fullText, modelId, suggestedFollowUps };
+}
+
+export async function localAuthRegister(params: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<LocalAuthSession> {
+  const endpoint = '/api/local-auth/register';
+  const res = await fetchWithTimeout(apiUrl(endpoint), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    timeoutMs: 15000,
+  });
+  const data = await parseJsonApiResponse<{ token: string; user: LocalAuthSession['user'] }>(res, endpoint);
+  return { token: data.token, user: data.user };
+}
+
+export async function localAuthLogin(params: {
+  email: string;
+  password: string;
+}): Promise<LocalAuthSession> {
+  const endpoint = '/api/local-auth/login';
+  const res = await fetchWithTimeout(apiUrl(endpoint), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+    timeoutMs: 15000,
+  });
+  const data = await parseJsonApiResponse<{ token: string; user: LocalAuthSession['user'] }>(res, endpoint);
+  return { token: data.token, user: data.user };
+}
+
+export async function localAuthVerifySession(token: string): Promise<boolean> {
+  try {
+    const res = await fetchWithTimeout(apiUrl('/api/local-auth/me'), {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      timeoutMs: 8000,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }

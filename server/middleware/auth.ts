@@ -3,6 +3,11 @@ import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import {
+  isLocalAuthEnabled,
+  isLocalTokenFormat,
+  verifyLocalToken,
+} from '../services/localAuthAndStore';
 import { logWarn } from '../utils/logger';
 
 export interface VerifiedAuthUser {
@@ -71,6 +76,16 @@ export async function verifyBearerToken(authHeader: string | undefined): Promise
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
     throw Object.assign(new Error('Empty Authorization Bearer token.'), { statusCode: 401, code: 'AUTH_REQUIRED' });
+  }
+
+  // Local development signed session token (strictly disabled on Cloud Run / K_SERVICE)
+  if (isLocalAuthEnabled() && isLocalTokenFormat(token)) {
+    const localUser = verifyLocalToken(token);
+    return {
+      uid: localUser.uid,
+      email: localUser.email,
+      emailVerified: true,
+    };
   }
 
   const adminAuth = getFirebaseAdminAuth();

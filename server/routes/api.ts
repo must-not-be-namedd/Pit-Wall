@@ -25,6 +25,21 @@ import {
   recordJobPersistenceOutcome,
   retryOwnedJob,
 } from '../services/jobStore';
+import {
+  isLocalAuthEnabled,
+  localConfirmMistake,
+  localDeleteAllUserData,
+  localDeleteAttempt,
+  localGetHydratedAttempt,
+  localGetProfile,
+  localListAttempts,
+  localListDailyActivity,
+  localSaveProfile,
+  localSaveValidatedReport,
+  localToggleStrategy,
+  loginLocalAccount,
+  registerLocalAccount,
+} from '../services/localAuthAndStore';
 import { splitPdfIntoPageBatches } from '../services/pdfProcessor';
 import { generateRadioReply, streamRadioReply } from '../services/radioChatService';
 import {
@@ -92,8 +107,162 @@ apiRouter.get('/health', (_req: Request, res: Response) => {
       pdfBatchPages: PITWALL_CONFIG.pdfBatchPages,
       acceptedMimeTypes: Array.from(PITWALL_CONFIG.allowedMimeTypes),
       storageArchitecture: 'transient-chunked-server-v1',
+      localAuthAvailable: isLocalAuthEnabled(),
     },
   });
+});
+
+// -----------------------------------------------------------------------------
+// Local Preview Authentication & Persistent Data Store (Strictly Local Dev Only)
+// -----------------------------------------------------------------------------
+const LocalRegisterSchema = z.object({
+  name: z.string().min(1).max(100),
+  email: z.string().email().max(200),
+  password: z.string().min(6).max(200),
+});
+
+const LocalLoginSchema = z.object({
+  email: z.string().email().max(200),
+  password: z.string().min(1).max(200),
+});
+
+function requireLocalModeEnabled(_req: Request, _res: Response, next: NextFunction): void {
+  if (!isLocalAuthEnabled()) {
+    next(
+      Object.assign(new Error('Local development authentication is disabled in production.'), {
+        statusCode: 403,
+        code: 'LOCAL_AUTH_DISABLED',
+      })
+    );
+    return;
+  }
+  next();
+}
+
+apiRouter.post('/local-auth/register', requireLocalModeEnabled, express.json({ limit: '32kb' }), (req, res, next) => {
+  try {
+    const parsed = LocalRegisterSchema.parse(req.body);
+    const result = registerLocalAccount(parsed);
+    res.status(201).json({ ok: true, ...result, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+apiRouter.post('/local-auth/login', requireLocalModeEnabled, express.json({ limit: '32kb' }), (req, res, next) => {
+  try {
+    const parsed = LocalLoginSchema.parse(req.body);
+    const result = loginLocalAccount(parsed);
+    res.status(200).json({ ok: true, ...result, requestId: req.requestId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+apiRouter.get('/local-auth/me', requireLocalModeEnabled, requireFirebaseAuth, (req, res) => {
+  res.status(200).json({
+    ok: true,
+    user: {
+      uid: req.authUser!.uid,
+      email: req.authUser!.email,
+      emailVerified: req.authUser!.emailVerified,
+    },
+    requestId: req.requestId,
+  });
+});
+
+apiRouter.get('/local-data/profile', requireLocalModeEnabled, requireFirebaseAuth, (req, res) => {
+  const profile = localGetProfile(req.authUser!.uid);
+  res.status(200).json({ ok: true, profile, requestId: req.requestId });
+});
+
+apiRouter.put(
+  '/local-data/profile',
+  requireLocalModeEnabled,
+  requireFirebaseAuth,
+  express.json({ limit: '64kb' }),
+  (req, res, next) => {
+    try {
+      const saved = localSaveProfile(req.authUser!.uid, req.body);
+      res.status(200).json({ ok: true, profile: saved, requestId: req.requestId });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+apiRouter.get('/local-data/attempts', requireLocalModeEnabled, requireFirebaseAuth, (req, res) => {
+  const attempts = localListAttempts(req.authUser!.uid);
+  res.status(200).json({ ok: true, attempts, requestId: req.requestId });
+});
+
+apiRouter.post(
+  '/local-data/attempts',
+  requireLocalModeEnabled,
+  requireFirebaseAuth,
+  express.json({ limit: '2mb' }),
+  (req, res, next) => {
+    try {
+      const saved = localSaveValidatedReport(req.authUser!.uid, req.body);
+      res.status(201).json({ ok: true, attempt: saved, requestId: req.requestId });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+apiRouter.get('/local-data/attempts/:attemptId', requireLocalModeEnabled, requireFirebaseAuth, (req, res) => {
+  const attempt = localGetHydratedAttempt(req.authUser!.uid, req.params.attemptId);
+  res.status(200).json({ ok: true, attempt, requestId: req.requestId });
+});
+
+apiRouter.delete('/local-data/attempts/:attemptId', requireLocalModeEnabled, requireFirebaseAuth, (req, res) => {
+  localDeleteAttempt(req.authUser!.uid, req.params.attemptId);
+  res.status(200).json({ ok: true, deleted: true, requestId: req.requestId });
+});
+
+apiRouter.patch(
+  '/local-data/attempts/:attemptId/strategies/:strategyId',
+  requireLocalModeEnabled,
+  requireFirebaseAuth,
+  express.json({ limit: '16kb' }),
+  (req, res, next) => {
+    try {
+      localToggleStrategy(
+        req.authUser!.uid,
+        req.params.attemptId,
+        req.params.strategyId,
+        Boolean(req.body?.completed)
+      );
+      res.status(200).json({ ok: true, requestId: req.requestId });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+apiRouter.patch(
+  '/local-data/attempts/:attemptId/mistakes/:mistakeId',
+  requireLocalModeEnabled,
+  requireFirebaseAuth,
+  (req, res, next) => {
+    try {
+      localConfirmMistake(req.authUser!.uid, req.params.attemptId, req.params.mistakeId);
+      res.status(200).json({ ok: true, requestId: req.requestId });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+apiRouter.get('/local-data/activity', requireLocalModeEnabled, requireFirebaseAuth, (req, res) => {
+  const activity = localListDailyActivity(req.authUser!.uid);
+  res.status(200).json({ ok: true, activity, requestId: req.requestId });
+});
+
+apiRouter.delete('/local-data/all', requireLocalModeEnabled, requireFirebaseAuth, (req, res) => {
+  localDeleteAllUserData(req.authUser!.uid);
+  res.status(200).json({ ok: true, deleted: true, requestId: req.requestId });
 });
 
 // -----------------------------------------------------------------------------
