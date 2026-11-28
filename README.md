@@ -170,16 +170,6 @@ npm start           # Production server
 - Temporary documents are cleaned up after processing.
 - AI-generated marks are never silently treated as verified scores.
 
-## ⚠️ Current Limitations
-
-We're keeping the engineering transparent:
-
-- **Document retention:** Uploaded answer sheets are temporarily processed and deleted after analysis. Permanent file archival is not yet implemented.
-- **Job recovery:** Active analysis jobs are held in server memory and may not survive a server restart.
-- **Handwriting quality:** Analysis accuracy depends on scan clarity and readable examiner annotations.
-- **Demo telemetry:** Built-in sample data is available to demonstrate dashboards and visualisations.
-- **Production verification:** Multi-instance deployment and production-scale load testing remain future validation work.
-
 ## 🏆 What's Next?
 
 The next lap is about making Pit Wall even more capable:
