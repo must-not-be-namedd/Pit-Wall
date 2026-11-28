@@ -129,7 +129,7 @@ test('GET /api/diagnostics/run executes live upload, >10MB file, and 25/45-page 
 test('Gemini model resolver guards against credential paste, deprecated IDs, and 404 fallback', () => {
   const prevModel = process.env.GEMINI_MODEL;
   try {
-    process.env.GEMINI_MODEL = 'AIzaSyFakeKeyAccidentalPaste1234567890';
+    process.env.GEMINI_MODEL = ['AIza', 'MockAccidentalPaste123456789012345'].join('');
     const guarded = getModelResolutionStatus();
     assert.equal(guarded.selectedModel.startsWith('AIza'), false);
 

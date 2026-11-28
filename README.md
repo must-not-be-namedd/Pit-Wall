@@ -176,7 +176,7 @@ PORT="3000"
 ```
 
 ### 4. Firebase Configuration
-- `firebase-applet-config.json` contains the public Firebase client project configuration (`projectId`, `authDomain`, `firestoreDatabaseId`) and `firestore.rules` defines strict owner-only database rules.
+- `firebase-applet-config.json` ships with safe placeholders only (no committed API keys). Add your Firebase Web SDK values to `.env.local` using `VITE_FIREBASE_*` variables (see `.env.example`), and deploy `firestore.rules` for owner-only database rules.
 - When running locally on `http://localhost:3000`, Pit Wall automatically enables its localhost-only development auth & persistent store (`.pitwall-local-data/`, gitignored) so you can sign up, upload answer sheets, run live Gemini evaluations, and use Engineer's Radio immediately—even if `localhost` is not whitelisted in Firebase Console OAuth domains.
 - For production / Cloud Run deployments (`K_SERVICE` set), local dev auth is automatically disabled and Firebase Authentication + Cloud Firestore are strictly enforced.
 

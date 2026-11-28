@@ -1,16 +1,32 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import fallbackConfig from '../../firebase-applet-config.json';
+
+const env = import.meta.env ?? {};
+
+const firebaseConfig = {
+  projectId: env.VITE_FIREBASE_PROJECT_ID || fallbackConfig.projectId,
+  appId: env.VITE_FIREBASE_APP_ID || fallbackConfig.appId,
+  apiKey: env.VITE_FIREBASE_API_KEY || fallbackConfig.apiKey,
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || fallbackConfig.authDomain,
+  firestoreDatabaseId: env.VITE_FIREBASE_DATABASE_ID || fallbackConfig.firestoreDatabaseId,
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || fallbackConfig.storageBucket,
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || fallbackConfig.messagingSenderId,
+};
+
+const isPlaceholderConfig =
+  !firebaseConfig.projectId || firebaseConfig.projectId.startsWith('YOUR_FIREBASE_');
 
 export const app = initializeApp(firebaseConfig);
 
 /**
- * CRITICAL: Initialize Firestore with the exact provisioned firestoreDatabaseId.
+ * Initialize Firestore with the configured database ID (or default).
  */
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+export const db =
+  firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
+    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
+    : getFirestore(app);
 
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
@@ -115,5 +131,7 @@ export async function testFirestoreConnection(): Promise<FirestoreConnectionChec
   }
 }
 
-// Startup connectivity verification per Firebase skill contract
-void testFirestoreConnection();
+// Startup connectivity verification when Firebase project is configured
+if (!isPlaceholderConfig) {
+  void testFirestoreConnection();
+}

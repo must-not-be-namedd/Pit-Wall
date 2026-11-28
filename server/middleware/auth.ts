@@ -33,23 +33,37 @@ interface FirebaseAppletConfig {
 let cachedProjectId: string | null = null;
 
 export function loadFirebaseProjectConfig(): FirebaseAppletConfig {
+  const envProjectId = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    ''
+  ).trim();
+  const envDbId = (
+    process.env.FIRESTORE_DATABASE_ID ||
+    process.env.VITE_FIREBASE_DATABASE_ID ||
+    ''
+  ).trim();
+
   const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  if (!fs.existsSync(configPath)) {
-    return {};
+  let fileCfg: FirebaseAppletConfig = {};
+  if (fs.existsSync(configPath)) {
+    try {
+      fileCfg = JSON.parse(fs.readFileSync(configPath, 'utf8')) as FirebaseAppletConfig;
+    } catch {
+      fileCfg = {};
+    }
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as FirebaseAppletConfig;
-    return parsed;
-  } catch {
-    return {};
-  }
+  return {
+    projectId: envProjectId || fileCfg.projectId,
+    firestoreDatabaseId: envDbId || fileCfg.firestoreDatabaseId,
+  };
 }
 
 function getFirebaseAdminAuth() {
   const cfg = loadFirebaseProjectConfig();
   const projectId = cfg.projectId;
-  if (!projectId || projectId === 'remixed-project-id') {
-    throw new Error('Firebase project is not provisioned in firebase-applet-config.json.');
+  if (!projectId || projectId === 'remixed-project-id' || projectId.startsWith('YOUR_FIREBASE_')) {
+    throw new Error('Firebase project is not provisioned in environment variables or firebase-applet-config.json.');
   }
   cachedProjectId = projectId;
   const app = getApps().length ? getApp() : initializeApp({ projectId });

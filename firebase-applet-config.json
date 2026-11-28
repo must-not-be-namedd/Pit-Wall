@@ -1,12 +1,12 @@
 {
-  "projectId": "geminisprints26blr-3825",
-  "appId": "1:299788860415:web:7606b5ecac074fc9ff45ca",
-  "apiKey": "AIzaSyCqJ818eFRtAzSo-60GFaD0YROfc-5oowY",
-  "authDomain": "geminisprints26blr-3825.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-b0568f01-43e6-4324-b6e4-cd3673a74e4b",
-  "storageBucket": "geminisprints26blr-3825.firebasestorage.app",
-  "messagingSenderId": "299788860415",
+  "projectId": "YOUR_FIREBASE_PROJECT_ID",
+  "appId": "YOUR_FIREBASE_APP_ID",
+  "apiKey": "YOUR_FIREBASE_WEB_API_KEY",
+  "authDomain": "YOUR_FIREBASE_PROJECT_ID.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "YOUR_FIREBASE_PROJECT_ID.firebasestorage.app",
+  "messagingSenderId": "YOUR_MESSAGING_SENDER_ID",
   "measurementId": "",
-  "oAuthClientId": "299788860415-p5sgg252k7afpj90im8791vqc1bn0a1m.apps.googleusercontent.com",
+  "oAuthClientId": "YOUR_OAUTH_CLIENT_ID",
   "recaptchaSiteKey": ""
 }
