@@ -7,7 +7,6 @@ import {
   EyeOff,
   Lock,
   Mail,
-  RefreshCw,
   User as UserIcon,
   Volume2,
   VolumeX,
@@ -19,17 +18,12 @@ import { useSound } from '../context/SoundContext';
 
 export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void }) {
   const {
-    firebaseUser,
     authError,
     isLocalPreviewHost,
     clearAuthError,
-    signInWithGoogle,
     signInWithEmail,
     registerWithEmail,
     sendResetEmail,
-    resendVerificationEmail,
-    refreshAuthUser,
-    logout,
   } = useAuth();
 
   const {
@@ -46,9 +40,7 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
     }
   }, []);
 
-  const [mode, setMode] = useState<'login' | 'signup' | 'reset'>(
-    isLocalPreviewHost ? 'signup' : 'login'
-  );
+  const [mode, setMode] = useState<'login' | 'signup' | 'reset'>('signup');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -63,83 +55,6 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
     email.trim().length > 0 &&
     !emailValidation.valid &&
     (emailTouched || (email.includes('@') && email.split('@')[1]?.includes('.')));
-
-  // If signed in with email/password but email is not verified yet, show clear verification screen
-  if (firebaseUser && !firebaseUser.emailVerified) {
-    return (
-      <div className="min-h-screen pitwall-grid-bg text-[#E6EBF5] flex flex-col items-center justify-center p-6">
-        <div className="max-w-md w-full bg-[#0E1A30] border border-[#1E3254] rounded-xl p-8 space-y-5">
-          <PitWallLogo />
-          <div className="space-y-2">
-            <h1 className="font-display text-xl font-bold text-white">Verify Your Email</h1>
-            <p className="text-sm text-[#94A3B8]">
-              Pit Wall enforces verified student accounts before writing private examination records. We sent a verification link to{' '}
-              <span className="text-[#E6EBF5] font-medium">{firebaseUser.email}</span>.
-            </p>
-          </div>
-
-          {infoMessage && (
-            <div className="p-3 rounded-lg bg-[#00A9A5]/15 border border-[#00A9A5]/40 text-xs text-[#E6EBF5] flex items-start gap-2">
-              <CheckCircle2 className="w-4 h-4 text-[#00A9A5] shrink-0 mt-0.5" />
-              <span>{infoMessage}</span>
-            </div>
-          )}
-
-          {authError && (
-            <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/40 text-xs text-red-200 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{authError}</span>
-            </div>
-          )}
-
-          <div className="space-y-3 pt-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                setInfoMessage(null);
-                try {
-                  await refreshAuthUser();
-                  setInfoMessage('Checked verification status. If you clicked the link, you will enter Race Control automatically.');
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-sm font-semibold transition-colors disabled:opacity-50"
-            >
-              <RefreshCw className="w-4 h-4" />
-              I Verified My Email — Continue
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                setInfoMessage(null);
-                try {
-                  await resendVerificationEmail();
-                  setInfoMessage('Verification email re-sent. Check your inbox and spam folder.');
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="w-full px-4 py-2.5 rounded-lg bg-[#12213C] hover:bg-[#162849] border border-[#1E3254] text-sm font-medium text-[#E6EBF5] transition-colors"
-            >
-              Resend Verification Email
-            </button>
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="w-full px-4 py-2 rounded-lg text-xs text-[#94A3B8] hover:text-white transition-colors"
-            >
-              Sign Out & Use Another Account
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -165,23 +80,16 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
           setLocalError('Password must be at least 6 characters.');
           return;
         }
+        if (soundEnabled) {
+          playCue('engine_drh_brh');
+        }
         await registerWithEmail(name, check.normalized, password);
       } else {
+        if (soundEnabled) {
+          playCue('engine_drh_brh');
+        }
         await signInWithEmail(check.normalized, password);
       }
-    } catch {
-      // Handled via authError state
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleGoogle = async () => {
-    clearAuthError();
-    setInfoMessage(null);
-    setBusy(true);
-    try {
-      await signInWithGoogle();
     } catch {
       // Handled via authError state
     } finally {
@@ -199,13 +107,14 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
           <button
             type="button"
             onClick={triggerEngineRev}
-            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#1E3254] text-[11px] font-display font-bold tracking-wider text-[#F9C846] transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#F9C846]/50 text-[11px] font-display font-bold tracking-wider text-[#F9C846] transition-colors"
             title="Play F1 engine startup rev"
           >
             DRH-BRH!
           </button>
           <button
             type="button"
+            data-sfx="none"
             onClick={() => setSoundEnabled(!soundEnabled)}
             aria-label={soundEnabled ? 'Mute race car sound' : 'Unmute race car sound'}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#1E3254] text-xs text-[#CBD5E1] hover:text-white transition-colors"
@@ -280,53 +189,11 @@ export function AuthScreen({ onBackToWelcome }: { onBackToWelcome: () => void })
             </p>
           </div>
 
-          {/* Primary Google Authentication (Configured automatically on deployed Firebase domains) */}
-          {mode !== 'reset' && (
-            <>
-              {isLocalPreviewHost && (
-                <div className="p-3 rounded-lg bg-[#102A56]/60 border border-[#2D68BA]/50 text-xs text-[#CBD5E1] leading-relaxed">
-                  <strong className="text-[#22D3EE]">Local Preview Auth Ready:</strong> Use{' '}
-                  <strong className="text-white">Sign Up</strong> or <strong className="text-white">Log In</strong> with any email &amp; password below — backed by Pit Wall’s local server auth &amp; persistent storage (live Gemini analysis &amp; Engineer’s Radio fully enabled).
-                </div>
-              )}
-
-              {!isLocalPreviewHost && (
-                <>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleGoogle()}
-                    className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-lg bg-white hover:bg-[#E6EBF5] text-[#081020] font-semibold text-sm transition-colors disabled:opacity-50"
-                  >
-                    <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#4285F4"
-                        d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.29v3.1A12 12 0 0 0 12 24z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.29 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.29a12 12 0 0 0 0 10.8l4-3.1z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.6l4 3.1c.94-2.84 3.59-4.95 6.71-4.95z"
-                      />
-                    </svg>
-                    Continue with Google
-                  </button>
-
-                  <div className="flex items-center gap-3 text-xs text-[#64748B]">
-                    <div className="flex-1 h-px bg-[#1E3254]" />
-                    <span>or with email</span>
-                    <div className="flex-1 h-px bg-[#1E3254]" />
-                  </div>
-                </>
-              )}
-            </>
+          {mode !== 'reset' && isLocalPreviewHost && (
+            <div className="p-3 rounded-lg bg-[#102A56]/60 border border-[#2D68BA]/50 text-xs text-[#CBD5E1] leading-relaxed">
+              <strong className="text-[#22D3EE]">Local Preview Auth Ready:</strong> Use{' '}
+              <strong className="text-white">Sign Up</strong> or <strong className="text-white">Log In</strong> with your email &amp; password below.
+            </div>
           )}
 
           {infoMessage && (

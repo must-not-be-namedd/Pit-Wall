@@ -1,0 +1,15 @@
+.git
+.gitignore
+.gcloudignore
+.env*
+!.env.example
+.pitwall-local-data
+.aistudio
+node_modules
+dist
+coverage
+*.log
+*.test.ts
+tmp
+.tmp
+uploads

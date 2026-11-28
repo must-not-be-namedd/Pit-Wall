@@ -15,6 +15,7 @@ import {
   SoundControlPopover,
   StartLightsIndicator,
 } from '../components/MotorsportMotifs';
+import { useSound } from '../context/SoundContext';
 
 const LazyPitWall3DStage = React.lazy(() => import('../components/PitWall3DStage'));
 
@@ -26,7 +27,18 @@ export function WelcomeScreen({
   onGoToAuth: () => void;
 }) {
   const shouldReduceMotion = useReducedMotion();
+  const { playCue } = useSound();
   const [litLights, setLitLights] = useState<number>(shouldReduceMotion ? 5 : 1);
+
+  const handleEnterAuth = () => {
+    playCue('engine_drh_brh');
+    onGoToAuth();
+  };
+
+  const handleOpenBriefing = () => {
+    playCue('confirm');
+    onStartOnboarding();
+  };
 
   // Non-blocking FIA 5-light start sequence on entry
   useEffect(() => {
@@ -59,7 +71,7 @@ export function WelcomeScreen({
           </a>
           <button
             type="button"
-            onClick={onStartOnboarding}
+            onClick={handleOpenBriefing}
             className="hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
             Briefing
@@ -69,7 +81,7 @@ export function WelcomeScreen({
           <SoundControlPopover />
           <button
             type="button"
-            onClick={onGoToAuth}
+            onClick={handleEnterAuth}
             className="px-4 py-2 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
           >
             Sign In
@@ -100,7 +112,7 @@ export function WelcomeScreen({
             <div className="flex flex-wrap items-center gap-4 pt-2">
               <button
                 type="button"
-                onClick={onGoToAuth}
+                onClick={handleEnterAuth}
                 className="inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white font-semibold text-sm transition-colors whitespace-nowrap"
               >
                 Enter Race Control
@@ -108,7 +120,7 @@ export function WelcomeScreen({
               </button>
               <button
                 type="button"
-                onClick={onStartOnboarding}
+                onClick={handleOpenBriefing}
                 className="inline-flex items-center gap-2 px-5 py-3 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#1E3254] text-[#E6EBF5] font-medium text-sm transition-colors whitespace-nowrap"
               >
                 3-Step Briefing
@@ -205,7 +217,7 @@ export function WelcomeScreen({
           </div>
           <button
             type="button"
-            onClick={onGoToAuth}
+            onClick={handleEnterAuth}
             className="px-5 py-2.5 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
           >
             Create Student Account
@@ -269,9 +281,20 @@ export function OnboardingScreen({
   onComplete: () => void;
   onSkip: () => void;
 }) {
+  const { playCue } = useSound();
   const [stepIdx, setStepIdx] = useState(0);
   const current = ONBOARDING_STEPS[stepIdx];
   const Icon = current.icon;
+
+  const handleComplete = () => {
+    playCue('engine_drh_brh');
+    onComplete();
+  };
+
+  const handleSkip = () => {
+    playCue('engine_drh_brh');
+    onSkip();
+  };
 
   return (
     <div className="min-h-screen pitwall-grid-bg text-[#E6EBF5] flex flex-col">
@@ -279,7 +302,7 @@ export function OnboardingScreen({
         <PitWallLogo />
         <button
           type="button"
-          onClick={onSkip}
+          onClick={handleSkip}
           className="text-sm text-[#94A3B8] hover:text-white transition-colors"
         >
           Skip to Sign In
@@ -360,7 +383,7 @@ export function OnboardingScreen({
             ) : (
               <button
                 type="button"
-                onClick={onComplete}
+                onClick={handleComplete}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#2D68BA] hover:bg-[#3B82F6] text-white text-sm font-semibold transition-colors"
               >
                 Continue to Sign In

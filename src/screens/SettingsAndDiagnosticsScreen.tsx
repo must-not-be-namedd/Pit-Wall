@@ -228,11 +228,11 @@ export function SettingsAndDiagnosticsScreen({
               </span>
               <input
                 type="checkbox"
-                checked={soundEnabled}
+                checked={globalSoundEnabled}
                 onChange={(e) => {
                   const next = e.target.checked;
                   setSoundEnabled(next);
-                  setGlobalSoundEnabled(next);
+                  setGlobalSoundEnabled(next, { playPreview: next });
                 }}
               />
             </label>

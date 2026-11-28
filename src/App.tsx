@@ -143,14 +143,14 @@ function PitWallAppContent() {
     return Array.from(byDate.values()).sort((a, b) => b.activityDate.localeCompare(a.activityDate));
   }, [demoMode, dailyActivity, demoDataset.dailyActivity]);
 
-  const isAuthenticatedAndVerified = Boolean(firebaseUser && firebaseUser.emailVerified);
+  const isAuthenticatedAndVerified = Boolean(firebaseUser);
 
   useEffect(() => {
     syncFromProfile(profile?.soundEnabled);
   }, [profile?.soundEnabled, syncFromProfile]);
 
   const refreshAttemptsAndActivity = useCallback(async () => {
-    if (!firebaseUser || !firebaseUser.emailVerified) return;
+    if (!firebaseUser) return;
     setLoadingAttempts(true);
     try {
       const [attList, actList] = await Promise.all([

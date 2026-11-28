@@ -90,7 +90,7 @@ function friendlyFirebaseAuthError(err: unknown): string {
     case 'auth/unauthorized-domain':
       return 'Google Sign-In is restricted to authorized Firebase domains (localhost is not listed in Firebase Console for this project). Use Email & Password below to sign up or log in locally immediately!';
     case 'auth/operation-not-allowed':
-      return 'Email/Password sign-in is disabled in Firebase Console. Use Google Sign-In on deployed domains, or Sign Up / Log In locally on localhost.';
+      return 'Email/Password sign-in is currently unavailable on this Firebase project. Please try again shortly.';
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
@@ -115,7 +115,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const isLocalPreviewHost = isLocalhostOrigin();
 
   const loadProfileForUser = useCallback(async (user: ActiveAuthUser | null) => {
-    if (!user || !user.emailVerified) {
+    if (!user) {
       setProfile(null);
       setProfileLoading(false);
       return;
@@ -251,7 +251,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (name.trim()) {
           await updateProfile(cred.user, { displayName: name.trim() });
         }
-        await sendEmailVerification(cred.user).catch(() => {});
+        const active = toActiveUserFromFirebase(cred.user);
+        setFirebaseUser(active);
+        await loadProfileForUser(active);
       } catch (err) {
         const friendly = friendlyFirebaseAuthError(err);
         setAuthError(friendly);

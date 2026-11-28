@@ -321,6 +321,7 @@ export function PitStopStrategyBoard({
 
     // Explicit click on BOX BOX BOX enables pit audio if not already active so user hears the experience!
     const useAudio = true;
+    const effVol = volume > 0.05 ? volume : 0.85;
     if (!soundEnabled) {
       setSoundEnabled(true, { playPreview: false });
     }
@@ -332,8 +333,8 @@ export function PitStopStrategyBoard({
     setStopClockMs(0);
     setPitBanner(reasonLabel || 'BOX! BOX! BOX! — ENTERING PIT LANE');
 
-    triggerPitWallSound('box_box_call', { enabled: useAudio, volume, forcePreview: true });
-    speakBoxBoxCallout({ enabled: useAudio, volume, text: 'Box, box, box! Pit now.' });
+    triggerPitWallSound('box_box_call', { enabled: useAudio, volume: effVol, forcePreview: true });
+    speakBoxBoxCallout({ enabled: useAudio, volume: effVol, text: 'Box, box, box! Pit now.' });
 
     const startTs = performance.now();
     clockIntervalRef.current = window.setInterval(() => {
@@ -362,7 +363,7 @@ export function PitStopStrategyBoard({
         setActiveWheel(corner);
         setGantryLights(light);
         setSimWheels((prev) => ({ ...prev, [corner]: true }));
-        triggerPitWallSound('wheel_gun', { enabled: useAudio, volume, forcePreview: true });
+        triggerPitWallSound('wheel_gun', { enabled: useAudio, volume: effVol, forcePreview: true });
       });
     });
 
@@ -376,7 +377,7 @@ export function PitStopStrategyBoard({
       setActiveWheel(null);
       setPitPhase('green_release');
       setPitBanner(`GREEN LIGHT — ${finalSec}s PIT STOP! PUSH OUT!`);
-      triggerPitWallSound('pit_release', { enabled: useAudio, volume, forcePreview: true });
+      triggerPitWallSound('pit_release', { enabled: useAudio, volume: effVol, forcePreview: true });
     });
 
     schedule(3800, () => {
@@ -475,6 +476,7 @@ export function PitStopStrategyBoard({
 
             <button
               type="button"
+              data-sfx="none"
               onClick={() => setSoundEnabled(!soundEnabled, { playPreview: false })}
               title={soundEnabled ? 'Mute pit-stop SFX' : 'Enable pit-stop SFX'}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${

@@ -222,24 +222,40 @@ export function ScoreRingSvg({
  * Compact header Mute / Volume control for opt-in Pit Wall sound cues (silent by default).
  */
 export function SoundControlPopover() {
-  const { soundEnabled, volume, setSoundEnabled, setVolume, triggerEngineRev } = useSound();
+  const { soundEnabled, audioUnlocked, volume, setSoundEnabled, setVolume, triggerEngineRev } = useSound();
   const [open, setOpen] = useState(false);
 
   return (
-    <div className="relative">
+    <div className="relative flex items-center gap-2">
+      <button
+        type="button"
+        onClick={triggerEngineRev}
+        title="Play F1 engine startup rev (DRH-BRH!)"
+        className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0E1A30] hover:bg-[#12213C] border border-[#F9C846]/45 text-[11px] font-display font-bold tracking-wider text-[#F9C846] transition-colors"
+      >
+        DRH-BRH!
+      </button>
+
       <div className="inline-flex items-center rounded-lg bg-[#0E1A30] border border-[#1E3254]">
         <button
           type="button"
+          data-sfx="none"
           onClick={() => setSoundEnabled(!soundEnabled)}
           aria-pressed={soundEnabled}
           aria-label={soundEnabled ? 'Mute Pit Wall engine & sound effects' : 'Enable Pit Wall engine & sound effects'}
           title={soundEnabled ? 'Race engine audio ON (click to mute)' : 'Audio muted (click to enable)'}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] hover:text-white transition-colors"
+          className="relative inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#CBD5E1] hover:text-white transition-colors"
         >
           {soundEnabled ? (
             <Volume2 className="w-4 h-4 text-[#22D3EE]" />
           ) : (
             <VolumeX className="w-4 h-4 text-[#64748B]" />
+          )}
+          {soundEnabled && !audioUnlocked && (
+            <span
+              className="w-1.5 h-1.5 rounded-full bg-[#F9C846] animate-pulse"
+              title="Tap anywhere to start F1 engine audio"
+            />
           )}
           <span className="hidden sm:inline font-mono-tabular text-[11px]">
             {soundEnabled ? `${Math.round(volume * 100)}%` : 'Muted'}
@@ -258,11 +274,12 @@ export function SoundControlPopover() {
       </div>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-60 rounded-xl bg-[#0A1326] border border-[#1E3254] p-3.5 shadow-xl z-50 space-y-3">
+        <div className="absolute right-0 top-full mt-2 w-60 rounded-xl bg-[#0A1326] border border-[#1E3254] p-3.5 shadow-xl z-50 space-y-3">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-white">Race Engine Audio</span>
             <button
               type="button"
+              data-sfx="none"
               onClick={() => setSoundEnabled(!soundEnabled)}
               className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
                 soundEnabled

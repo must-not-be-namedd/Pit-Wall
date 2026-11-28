@@ -1,7 +1,9 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   bootstrapRaceEngineAudio,
+  getLastExplicitCueTimestamp,
   getStoredSoundPreferences,
+  isAudioUnlocked,
   persistSoundPreferences,
   startAmbientRaceEngine,
   stopAmbientRaceEngine,
@@ -12,6 +14,7 @@ import {
 
 interface SoundContextValue {
   soundEnabled: boolean;
+  audioUnlocked: boolean;
   volume: number;
   setSoundEnabled: (enabled: boolean, options?: { playPreview?: boolean }) => void;
   setVolume: (volume: number) => void;
@@ -26,29 +29,25 @@ export function SoundProvider({ children }: { children: React.ReactNode }) {
   const initial = getStoredSoundPreferences();
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(initial.enabled);
   const [volume, setVolumeState] = useState<number>(initial.volume);
-  const bootedRef = useRef(false);
+  const [audioUnlocked, setAudioUnlocked] = useState<boolean>(() => isAudioUnlocked());
 
   // Persist user preference
   useEffect(() => {
     persistSoundPreferences(soundEnabled, volume);
   }, [soundEnabled, volume]);
 
-  // On initial page load/reload: fire audible "DRH-BRH!" rev + start mild background race car hum
+  // On page load / reload (and whenever unmuted): play audible "DRH-BRH!" rev + start mild F1 engine hum
   useEffect(() => {
-    if (!bootedRef.current) {
-      bootedRef.current = true;
-      if (soundEnabled) {
-        return bootstrapRaceEngineAudio({ enabled: true, volume });
-      }
+    if (!soundEnabled) {
+      stopAmbientRaceEngine();
       return undefined;
     }
 
-    if (soundEnabled) {
-      startAmbientRaceEngine(volume);
-    } else {
-      stopAmbientRaceEngine();
-    }
-    return undefined;
+    return bootstrapRaceEngineAudio({
+      enabled: true,
+      volume,
+      onUnlocked: () => setAudioUnlocked(true),
+    });
   }, [soundEnabled]);
 
   // Smoothly update ambient engine volume as slider moves
@@ -58,6 +57,46 @@ export function SoundProvider({ children }: { children: React.ReactNode }) {
     }
   }, [volume, soundEnabled]);
 
+  // Global delegated F1 button SFX: guarantees EVERY interactive button across the whole app
+  // produces crisp, tactile cockpit audio unless it already triggered its own custom F1 cue or opted out.
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+
+    const handleGlobalClick = (event: MouseEvent) => {
+      if (!soundEnabled || volume <= 0.01) return;
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+
+      const interactive = target.closest(
+        'button, [role="button"], [role="tab"], [role="radio"], a[href]'
+      ) as HTMLElement | null;
+      if (!interactive) return;
+      if (
+        interactive.hasAttribute('disabled') ||
+        interactive.getAttribute('aria-disabled') === 'true' ||
+        interactive.dataset.sfx === 'none'
+      ) {
+        return;
+      }
+
+      // Skip if this click already fired a dedicated F1 sound cue (e.g. DRH-BRH!, wheel_gun, box_box_call)
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (now - getLastExplicitCueTimestamp() < 160) {
+        return;
+      }
+
+      const customCue = interactive.dataset.sfx as SoundCueType | undefined;
+      triggerPitWallSound(customCue || 'steering_click', {
+        enabled: true,
+        volume,
+        fromGlobalClick: true,
+      });
+    };
+
+    document.addEventListener('click', handleGlobalClick, false);
+    return () => document.removeEventListener('click', handleGlobalClick, false);
+  }, [soundEnabled, volume]);
+
   // Clean shutdown on unmount
   useEffect(() => {
     return () => stopAmbientRaceEngine();
@@ -65,13 +104,22 @@ export function SoundProvider({ children }: { children: React.ReactNode }) {
 
   const setSoundEnabled = useCallback(
     (enabled: boolean, options?: { playPreview?: boolean }) => {
+      const nextVol = enabled && volume <= 0.05 ? 0.85 : volume;
+      if (nextVol !== volume) {
+        setVolumeState(nextVol);
+      }
       setSoundEnabledState(enabled);
-      persistSoundPreferences(enabled, volume);
+      persistSoundPreferences(enabled, nextVol);
       if (enabled) {
+        setAudioUnlocked(true);
         if (options?.playPreview !== false) {
-          triggerPitWallSound('engine_drh_brh', { enabled: true, volume, forcePreview: true });
+          triggerPitWallSound('engine_drh_brh', {
+            enabled: true,
+            volume: nextVol,
+            forcePreview: true,
+          });
         }
-        startAmbientRaceEngine(volume);
+        startAmbientRaceEngine(nextVol);
       } else {
         stopAmbientRaceEngine();
       }
@@ -93,25 +141,38 @@ export function SoundProvider({ children }: { children: React.ReactNode }) {
 
   const playCue = useCallback(
     (cue: SoundCueType) => {
-      triggerPitWallSound(cue, { enabled: soundEnabled, volume });
+      if (!soundEnabled) return;
+      setAudioUnlocked(true);
+      triggerPitWallSound(cue, { enabled: true, volume });
     },
     [soundEnabled, volume]
   );
 
   const triggerEngineRev = useCallback(() => {
+    const nextVol = volume <= 0.05 ? 0.85 : volume;
+    if (nextVol !== volume) {
+      setVolumeState(nextVol);
+    }
     if (!soundEnabled) {
       setSoundEnabledState(true);
-      persistSoundPreferences(true, volume);
+      persistSoundPreferences(true, nextVol);
     }
-    triggerPitWallSound('engine_drh_brh', { enabled: true, volume, forcePreview: true });
-    startAmbientRaceEngine(volume);
+    setAudioUnlocked(true);
+    triggerPitWallSound('engine_drh_brh', {
+      enabled: true,
+      volume: nextVol,
+      forcePreview: true,
+    });
+    startAmbientRaceEngine(nextVol);
   }, [soundEnabled, volume]);
 
   const syncFromProfile = useCallback((profileSoundEnabled: boolean | undefined) => {
     if (typeof profileSoundEnabled === 'boolean') {
-      const rawLocal = typeof window !== 'undefined' ? localStorage.getItem('pitwall_sound_enabled_v2') : null;
-      if (rawLocal === null) {
-        setSoundEnabledState(profileSoundEnabled);
+      const rawLocal =
+        typeof window !== 'undefined' ? localStorage.getItem('pitwall_sound_enabled_v3') : null;
+      // Only adopt profile preference if user has never set a local choice AND profile explicitly enabled it
+      if (rawLocal === null && profileSoundEnabled) {
+        setSoundEnabledState(true);
       }
     }
   }, []);
@@ -120,6 +181,7 @@ export function SoundProvider({ children }: { children: React.ReactNode }) {
     <SoundContext.Provider
       value={{
         soundEnabled,
+        audioUnlocked,
         volume,
         setSoundEnabled,
         setVolume,

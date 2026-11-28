@@ -1,11 +1,11 @@
 /**
- * Original, zero-copyright Web Audio motorsport sound design engine for Pit Wall.
+ * Original, zero-copyright Web Audio Formula 1 sound design engine for Pit Wall.
  *
- * STRICT PRODUCT & ACCESSIBILITY INVARIANTS:
- * 1. Silent by default (`enabled = false`) until the user explicitly opts in.
- * 2. Never autoplays audio unexpectedly on page load.
- * 3. Respects user mute, volume (0.0 – 1.0), and OS `prefers-reduced-motion` settings.
- * 4. Synthesizes clean, subtle engineering acoustics (zero copyrighted F1 broadcasts or music).
+ * Key reliability guarantees:
+ * 1. Awaits `AudioContext.resume()` before scheduling nodes so cues are NEVER dropped on a freshly loaded tab.
+ * 2. Routes all synthesis through a soft DynamicsCompressorNode for rich, unmistakable laptop/mobile audibility without clipping.
+ * 3. Plays the signature F1 "DRH-BRH!!" twin-blip startup rev on page load/reload (and immediately on first gesture if browser autoplay policy deferred it).
+ * 4. Keeps a warm, mild F1 garage idle purr running whenever unmuted, with automatic ducking during Engineer's Radio voice playback.
  */
 
 export type SoundCueType =
@@ -21,24 +21,34 @@ export type SoundCueType =
   | 'wheel_gun'
   | 'pit_release';
 
-const STORAGE_ENABLED_KEY = 'pitwall_sound_enabled_v2';
-const STORAGE_VOLUME_KEY = 'pitwall_sound_volume';
+// Bump storage key to v3 so users previously muted by ProfileSetupScreen default=false start unmuted cleanly
+const STORAGE_ENABLED_KEY = 'pitwall_sound_enabled_v3';
+const STORAGE_VOLUME_KEY = 'pitwall_sound_volume_v3';
+const DEFAULT_VOLUME = 0.85;
 
 let sharedAudioCtx: AudioContext | null = null;
+let sharedCompressor: DynamicsCompressorNode | null = null;
 let lastTransitionAt = 0;
+let lastDrhBrhAt = 0;
+let lastExplicitCueAt = 0;
+let startupRevPlayedForPage = false;
+let speechDuckFactor = 1.0;
 
 // Persistent mild background F1 engine idle nodes
 interface AmbientEngineNodes {
   oscMain: OscillatorNode;
   oscHarm: OscillatorNode;
+  oscMid: OscillatorNode;
   oscSub: OscillatorNode;
   lfo: OscillatorNode;
+  noiseSrc: AudioBufferSourceNode;
   masterGain: GainNode;
 }
 let ambientEngine: AmbientEngineNodes | null = null;
+let ambientDesiredVolume = 0;
 
-function createExhaustDriveCurve(amount = 18): Float32Array<ArrayBuffer> {
-  const n = 256;
+function createExhaustDriveCurve(amount = 28): Float32Array<ArrayBuffer> {
+  const n = 512;
   const curve = new Float32Array(new ArrayBuffer(n * 4));
   for (let i = 0; i < n; i += 1) {
     const x = (i * 2) / n - 1;
@@ -47,43 +57,100 @@ function createExhaustDriveCurve(amount = 18): Float32Array<ArrayBuffer> {
   return curve;
 }
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || !window.matchMedia) return false;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+export function getLastExplicitCueTimestamp(): number {
+  return lastExplicitCueAt;
 }
 
-function getAudioContext(): AudioContext | null {
+export function isAudioUnlocked(): boolean {
+  return Boolean(sharedAudioCtx && sharedAudioCtx.state === 'running');
+}
+
+function getAudioContextAndBus(): { ctx: AudioContext; bus: AudioNode } | null {
   if (typeof window === 'undefined') return null;
   const Ctx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctx) return null;
+
   if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
     try {
       sharedAudioCtx = new Ctx();
+      sharedCompressor = sharedAudioCtx.createDynamicsCompressor();
+      sharedCompressor.threshold.value = -10;
+      sharedCompressor.knee.value = 18;
+      sharedCompressor.ratio.value = 6;
+      sharedCompressor.attack.value = 0.003;
+      sharedCompressor.release.value = 0.14;
+      sharedCompressor.connect(sharedAudioCtx.destination);
     } catch {
       return null;
     }
   }
-  if (sharedAudioCtx.state === 'suspended') {
-    void sharedAudioCtx.resume().catch(() => {});
+
+  return {
+    ctx: sharedAudioCtx,
+    bus: sharedCompressor || sharedAudioCtx.destination,
+  };
+}
+
+/**
+ * Ensures the Web Audio context is running before executing audio node scheduling.
+ * If currently suspended, calls `resume()` synchronously (preserving browser user-gesture tokens)
+ * and schedules synthesis the instant the context enters `running`.
+ */
+function withRunningAudioContext(
+  fn: (ctx: AudioContext, bus: AudioNode) => void
+): boolean {
+  const pair = getAudioContextAndBus();
+  if (!pair) return false;
+  const { ctx, bus } = pair;
+
+  if (ctx.state === 'running') {
+    try {
+      fn(ctx, bus);
+      return true;
+    } catch {
+      return false;
+    }
   }
-  return sharedAudioCtx;
+
+  try {
+    const resumePromise = ctx.resume();
+    if (resumePromise && typeof resumePromise.then === 'function') {
+      void resumePromise
+        .then(() => {
+          if (ctx.state === 'running') {
+            try {
+              fn(ctx, bus);
+            } catch {
+              // Ignore audio scheduling errors
+            }
+          }
+        })
+        .catch(() => {
+          // Blocked by autoplay policy until first user gesture
+        });
+    }
+  } catch {
+    // Ignore resume errors
+  }
+  return false;
 }
 
 export function getStoredSoundPreferences(): { enabled: boolean; volume: number } {
   if (typeof window === 'undefined') {
-    return { enabled: true, volume: 0.72 };
+    return { enabled: true, volume: DEFAULT_VOLUME };
   }
   try {
-    // Enabled by default so DRH-BRH startup rev & mild race engine hum play unless muted
     const rawEnabled = localStorage.getItem(STORAGE_ENABLED_KEY);
     const enabled = rawEnabled === null ? true : rawEnabled === 'true';
-    const rawVol = Number(localStorage.getItem(STORAGE_VOLUME_KEY));
-    const volume = Number.isFinite(rawVol) && rawVol >= 0 && rawVol <= 1 ? rawVol : 0.72;
+    const rawVolStr = localStorage.getItem(STORAGE_VOLUME_KEY);
+    const rawVol = rawVolStr !== null ? Number(rawVolStr) : NaN;
+    const volume =
+      Number.isFinite(rawVol) && rawVol >= 0 && rawVol <= 1 ? rawVol : DEFAULT_VOLUME;
     return { enabled, volume };
   } catch {
-    return { enabled: true, volume: 0.72 };
+    return { enabled: true, volume: DEFAULT_VOLUME };
   }
 }
 
@@ -97,66 +164,97 @@ export function persistSoundPreferences(enabled: boolean, volume: number): void 
   }
 }
 
+/**
+ * Temporarily ducks the continuous ambient race engine hum while Engineer's Radio speaks
+ * so voice playback stays crisp and clear.
+ */
+export function setAmbientEngineSpeechDucking(ducked: boolean): void {
+  speechDuckFactor = ducked ? 0.22 : 1.0;
+  if (ambientEngine && sharedAudioCtx && sharedAudioCtx.state === 'running') {
+    updateAmbientRaceEngineVolume(ambientDesiredVolume);
+  }
+}
+
 export function triggerPitWallSound(
   cue: SoundCueType,
-  options?: { enabled?: boolean; volume?: number; forcePreview?: boolean }
+  options?: { enabled?: boolean; volume?: number; forcePreview?: boolean; fromGlobalClick?: boolean }
 ): void {
   const stored = getStoredSoundPreferences();
   const enabled = options?.forcePreview ? true : (options?.enabled ?? stored.enabled);
-  const volume = Math.max(0, Math.min(1, options?.volume ?? stored.volume));
+  const rawVolume = options?.volume ?? stored.volume;
+  const volume = Math.max(0, Math.min(1, rawVolume <= 0.01 && options?.forcePreview ? DEFAULT_VOLUME : rawVolume));
 
   if (!enabled || volume <= 0.01) return;
 
-  // Skip decorative transition sweeps when user requests reduced motion
+  const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (!options?.fromGlobalClick) {
+    lastExplicitCueAt = nowMs;
+  }
+
   if (cue === 'transition') {
-    if (prefersReducedMotion()) return;
-    const nowMs = Date.now();
-    if (nowMs - lastTransitionAt < 350) return;
+    if (nowMs - lastTransitionAt < 140) return;
     lastTransitionAt = nowMs;
   }
 
-  const ctx = getAudioContext();
-  if (!ctx) return;
+  if (cue === 'engine_drh_brh') {
+    if (nowMs - lastDrhBrhAt < 450) return;
+    lastDrhBrhAt = nowMs;
+  }
 
-  try {
-    const t = ctx.currentTime;
+  withRunningAudioContext((ctx, bus) => {
+    const t = ctx.currentTime + 0.005;
     const master = ctx.createGain();
     master.gain.setValueAtTime(volume, t);
-    master.connect(ctx.destination);
+    master.connect(bus);
 
     switch (cue) {
       case 'engine_drh_brh': {
-        // Unmistakable F1 "DRH-BRH!!" twin throttle-blip exhaust rev on page load/reload & auth screen
+        // Unmistakable, laptop-speaker-friendly F1 "DRH-BRRRH!!" twin throttle-blip startup rev
         const shaper = ctx.createWaveShaper();
-        shaper.curve = createExhaustDriveCurve(26);
+        shaper.curve = createExhaustDriveCurve(36);
         shaper.oversample = '2x';
 
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'lowpass';
-        filter.Q.value = 3.4;
-        // Sweep filter brightness along both rev surges ("DRH" + "BRH")
-        filter.frequency.setValueAtTime(240, t);
-        filter.frequency.exponentialRampToValueAtTime(1450, t + 0.16);
-        filter.frequency.exponentialRampToValueAtTime(340, t + 0.34);
-        filter.frequency.exponentialRampToValueAtTime(2100, t + 0.56);
-        filter.frequency.exponentialRampToValueAtTime(260, t + 1.02);
+        // Main sweeping lowpass for aggressive exhaust bark
+        const lpFilter = ctx.createBiquadFilter();
+        lpFilter.type = 'lowpass';
+        lpFilter.Q.value = 4.2;
+        lpFilter.frequency.setValueAtTime(420, t);
+        lpFilter.frequency.exponentialRampToValueAtTime(2400, t + 0.16);
+        lpFilter.frequency.exponentialRampToValueAtTime(520, t + 0.34);
+        lpFilter.frequency.exponentialRampToValueAtTime(3400, t + 0.62);
+        lpFilter.frequency.exponentialRampToValueAtTime(1600, t + 0.88);
+        lpFilter.frequency.exponentialRampToValueAtTime(380, t + 1.24);
+
+        // Mid-range presence peak so laptop & phone speakers hear the F1 scream clearly
+        const presence = ctx.createBiquadFilter();
+        presence.type = 'peaking';
+        presence.frequency.setValueAtTime(980, t);
+        presence.Q.value = 1.4;
+        presence.gain.value = 6.5;
 
         const revMaster = ctx.createGain();
         revMaster.gain.setValueAtTime(0.001, t);
-        revMaster.gain.exponentialRampToValueAtTime(0.24, t + 0.045);
-        revMaster.gain.exponentialRampToValueAtTime(0.11, t + 0.32);
-        revMaster.gain.exponentialRampToValueAtTime(0.28, t + 0.44);
-        revMaster.gain.exponentialRampToValueAtTime(0.001, t + 1.08);
+        // Blip 1 ("DRH!")
+        revMaster.gain.exponentialRampToValueAtTime(0.58, t + 0.04);
+        revMaster.gain.exponentialRampToValueAtTime(0.46, t + 0.19);
+        revMaster.gain.exponentialRampToValueAtTime(0.22, t + 0.34);
+        // Blip 2 ("BRRRH!!")
+        revMaster.gain.exponentialRampToValueAtTime(0.68, t + 0.44);
+        revMaster.gain.exponentialRampToValueAtTime(0.54, t + 0.72);
+        revMaster.gain.exponentialRampToValueAtTime(0.18, t + 1.05);
+        revMaster.gain.exponentialRampToValueAtTime(0.001, t + 1.28);
 
-        shaper.connect(filter);
-        filter.connect(revMaster);
+        shaper.connect(lpFilter);
+        lpFilter.connect(presence);
+        presence.connect(revMaster);
         revMaster.connect(master);
 
-        // Dual detuned sawtooth engine banks + sub exhaust fundamental
+        // Multi-cylinder F1 harmonic bank (fundamental + fifth + octave + upper scream)
         const oscSpecs: Array<{ type: OscillatorType; mult: number; detune: number; gain: number }> = [
-          { type: 'sawtooth', mult: 1.0, detune: -7, gain: 0.52 },
-          { type: 'sawtooth', mult: 1.5, detune: 8, gain: 0.34 },
-          { type: 'square', mult: 0.5, detune: 0, gain: 0.28 },
+          { type: 'sawtooth', mult: 1.0, detune: -9, gain: 0.48 },
+          { type: 'sawtooth', mult: 1.5, detune: 11, gain: 0.38 },
+          { type: 'sawtooth', mult: 2.0, detune: -5, gain: 0.28 },
+          { type: 'square', mult: 0.5, detune: 0, gain: 0.24 },
         ];
 
         for (const spec of oscSpecs) {
@@ -166,39 +264,41 @@ export function triggerPitWallSound(
           osc.detune.value = spec.detune;
           og.gain.value = spec.gain;
 
-          // Pitch envelope: Blip 1 ("DRH") -> Dip -> Blip 2 ("BRH!") -> Idle settle
-          osc.frequency.setValueAtTime(84 * spec.mult, t);
-          osc.frequency.exponentialRampToValueAtTime(255 * spec.mult, t + 0.16);
-          osc.frequency.exponentialRampToValueAtTime(118 * spec.mult, t + 0.35);
-          osc.frequency.exponentialRampToValueAtTime(385 * spec.mult, t + 0.57);
-          osc.frequency.exponentialRampToValueAtTime(92 * spec.mult, t + 1.04);
+          // Pitch envelope: Crank -> Blip 1 ("DRH!") -> Dip -> Blip 2 ("BRRRH!!") -> Overrun settle
+          osc.frequency.setValueAtTime(108 * spec.mult, t);
+          osc.frequency.exponentialRampToValueAtTime(340 * spec.mult, t + 0.16);
+          osc.frequency.exponentialRampToValueAtTime(148 * spec.mult, t + 0.35);
+          osc.frequency.exponentialRampToValueAtTime(515 * spec.mult, t + 0.62);
+          osc.frequency.exponentialRampToValueAtTime(245 * spec.mult, t + 0.92);
+          osc.frequency.exponentialRampToValueAtTime(102 * spec.mult, t + 1.24);
 
           osc.connect(og);
           og.connect(shaper);
           osc.start(t);
-          osc.stop(t + 1.1);
+          osc.stop(t + 1.3);
         }
 
-        // Subtle exhaust air-raspy noise layer during throttle peaks
-        const noiseLen = Math.floor(ctx.sampleRate * 1.05);
+        // Raspy exhaust air-blast & overrun crackle layer
+        const noiseLen = Math.floor(ctx.sampleRate * 1.25);
         const nBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
         const nData = nBuf.getChannelData(0);
         for (let i = 0; i < noiseLen; i += 1) {
-          nData[i] = (Math.random() * 2 - 1) * 0.6;
+          nData[i] = (Math.random() * 2 - 1) * 0.85;
         }
         const nSrc = ctx.createBufferSource();
         nSrc.buffer = nBuf;
         const nBp = ctx.createBiquadFilter();
         nBp.type = 'bandpass';
-        nBp.frequency.setValueAtTime(900, t);
-        nBp.frequency.exponentialRampToValueAtTime(1900, t + 0.56);
-        nBp.Q.value = 2.0;
+        nBp.frequency.setValueAtTime(950, t);
+        nBp.frequency.exponentialRampToValueAtTime(2500, t + 0.62);
+        nBp.frequency.exponentialRampToValueAtTime(750, t + 1.2);
+        nBp.Q.value = 1.8;
         const nGain = ctx.createGain();
         nGain.gain.setValueAtTime(0.001, t);
-        nGain.gain.exponentialRampToValueAtTime(0.06, t + 0.14);
-        nGain.gain.exponentialRampToValueAtTime(0.02, t + 0.34);
-        nGain.gain.exponentialRampToValueAtTime(0.085, t + 0.54);
-        nGain.gain.exponentialRampToValueAtTime(0.001, t + 1.02);
+        nGain.gain.exponentialRampToValueAtTime(0.18, t + 0.14);
+        nGain.gain.exponentialRampToValueAtTime(0.06, t + 0.34);
+        nGain.gain.exponentialRampToValueAtTime(0.24, t + 0.58);
+        nGain.gain.exponentialRampToValueAtTime(0.001, t + 1.22);
         nSrc.connect(nBp);
         nBp.connect(nGain);
         nGain.connect(master);
@@ -207,160 +307,176 @@ export function triggerPitWallSound(
       }
 
       case 'engine_start': {
-        // Subtle hybrid MGU-H power-unit spin-up: warm low saw filtered + clean turbine harmonic
+        // Hybrid MGU-H power-unit spin-up + crisp turbo whistle
         const filter = ctx.createBiquadFilter();
         filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(140, t);
-        filter.frequency.exponentialRampToValueAtTime(620, t + 0.35);
-        filter.frequency.exponentialRampToValueAtTime(260, t + 0.72);
+        filter.frequency.setValueAtTime(260, t);
+        filter.frequency.exponentialRampToValueAtTime(1350, t + 0.34);
+        filter.frequency.exponentialRampToValueAtTime(420, t + 0.72);
         filter.connect(master);
 
         const oscLow = ctx.createOscillator();
         const gainLow = ctx.createGain();
         oscLow.type = 'sawtooth';
-        oscLow.frequency.setValueAtTime(68, t);
-        oscLow.frequency.exponentialRampToValueAtTime(138, t + 0.36);
-        oscLow.frequency.exponentialRampToValueAtTime(98, t + 0.72);
+        oscLow.frequency.setValueAtTime(96, t);
+        oscLow.frequency.exponentialRampToValueAtTime(240, t + 0.36);
+        oscLow.frequency.exponentialRampToValueAtTime(130, t + 0.72);
         gainLow.gain.setValueAtTime(0.001, t);
-        gainLow.gain.exponentialRampToValueAtTime(0.075, t + 0.14);
+        gainLow.gain.exponentialRampToValueAtTime(0.28, t + 0.12);
         gainLow.gain.exponentialRampToValueAtTime(0.001, t + 0.74);
         oscLow.connect(gainLow);
         gainLow.connect(filter);
         oscLow.start(t);
-        oscLow.stop(t + 0.75);
+        oscLow.stop(t + 0.76);
 
         const oscTurbine = ctx.createOscillator();
         const gainTurbine = ctx.createGain();
-        oscTurbine.type = 'sine';
-        oscTurbine.frequency.setValueAtTime(440, t + 0.05);
-        oscTurbine.frequency.exponentialRampToValueAtTime(880, t + 0.42);
-        gainTurbine.gain.setValueAtTime(0.001, t + 0.05);
-        gainTurbine.gain.exponentialRampToValueAtTime(0.035, t + 0.22);
-        gainTurbine.gain.exponentialRampToValueAtTime(0.001, t + 0.65);
+        oscTurbine.type = 'triangle';
+        oscTurbine.frequency.setValueAtTime(520, t + 0.04);
+        oscTurbine.frequency.exponentialRampToValueAtTime(1320, t + 0.42);
+        gainTurbine.gain.setValueAtTime(0.001, t + 0.04);
+        gainTurbine.gain.exponentialRampToValueAtTime(0.14, t + 0.2);
+        gainTurbine.gain.exponentialRampToValueAtTime(0.001, t + 0.66);
         oscTurbine.connect(gainTurbine);
         gainTurbine.connect(master);
-        oscTurbine.start(t + 0.05);
-        oscTurbine.stop(t + 0.67);
+        oscTurbine.start(t + 0.04);
+        oscTurbine.stop(t + 0.68);
         break;
       }
 
       case 'confirm': {
-        // Crisp pit-wall telemetry lock confirmation (two ascending precision sine pips)
-        const notes = [659.25, 987.77]; // E5 -> B5
+        // Crisp pit-wall telemetry lock confirmation (two ascending precision pips)
+        const notes = [783.99, 1174.66]; // G5 -> D6
         notes.forEach((freq, i) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(freq, t + i * 0.075);
-          g.gain.setValueAtTime(0.001, t + i * 0.075);
-          g.gain.exponentialRampToValueAtTime(0.065, t + i * 0.075 + 0.015);
-          g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.075 + 0.09);
+          osc.type = 'triangle';
+          const onset = t + i * 0.07;
+          osc.frequency.setValueAtTime(freq, onset);
+          g.gain.setValueAtTime(0.001, onset);
+          g.gain.exponentialRampToValueAtTime(0.24, onset + 0.012);
+          g.gain.exponentialRampToValueAtTime(0.001, onset + 0.11);
           osc.connect(g);
           g.connect(master);
-          osc.start(t + i * 0.075);
-          osc.stop(t + i * 0.075 + 0.095);
+          osc.start(onset);
+          osc.stop(onset + 0.12);
         });
         break;
       }
 
       case 'radio_ptt': {
-        // Authentic subtle pit-wall intercom push-to-talk tone (880 Hz -> 1174.66 Hz)
-        const freqs = [880, 1174.66];
+        // Authentic F1 team-radio push-to-talk beep + subtle radio squelch
+        const freqs = [987.77, 1318.51]; // B5 -> E6
         freqs.forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
           osc.type = 'triangle';
-          osc.frequency.setValueAtTime(freq, t + idx * 0.085);
-          g.gain.setValueAtTime(0.001, t + idx * 0.085);
-          g.gain.exponentialRampToValueAtTime(0.06, t + idx * 0.085 + 0.015);
-          g.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.085 + 0.08);
+          const onset = t + idx * 0.08;
+          osc.frequency.setValueAtTime(freq, onset);
+          g.gain.setValueAtTime(0.001, onset);
+          g.gain.exponentialRampToValueAtTime(0.26, onset + 0.012);
+          g.gain.exponentialRampToValueAtTime(0.001, onset + 0.09);
           osc.connect(g);
           g.connect(master);
-          osc.start(t + idx * 0.085);
-          osc.stop(t + idx * 0.085 + 0.085);
+          osc.start(onset);
+          osc.stop(onset + 0.095);
         });
         break;
       }
 
       case 'transition': {
-        // Gentle micro-telemetry tick on navigation
+        // Crisp carbon cockpit switch tick on tab/route navigation
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(520, t);
-        osc.frequency.exponentialRampToValueAtTime(680, t + 0.045);
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(760, t);
+        osc.frequency.exponentialRampToValueAtTime(1180, t + 0.05);
         g.gain.setValueAtTime(0.001, t);
-        g.gain.exponentialRampToValueAtTime(0.028, t + 0.01);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+        g.gain.exponentialRampToValueAtTime(0.16, t + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
         osc.connect(g);
         g.connect(master);
         osc.start(t);
-        osc.stop(t + 0.055);
+        osc.stop(t + 0.07);
         break;
       }
 
       case 'alert': {
-        // Restrained FIA race-control caution cue (soft descending fourth)
-        const notes = [587.33, 440]; // D5 -> A4
+        // FIA race-control caution cue
+        const notes = [659.25, 493.88]; // E5 -> B4
         notes.forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(freq, t + idx * 0.11);
-          g.gain.setValueAtTime(0.001, t + idx * 0.11);
-          g.gain.exponentialRampToValueAtTime(0.06, t + idx * 0.11 + 0.02);
-          g.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.11 + 0.12);
+          osc.type = 'triangle';
+          const onset = t + idx * 0.11;
+          osc.frequency.setValueAtTime(freq, onset);
+          g.gain.setValueAtTime(0.001, onset);
+          g.gain.exponentialRampToValueAtTime(0.24, onset + 0.018);
+          g.gain.exponentialRampToValueAtTime(0.001, onset + 0.14);
           osc.connect(g);
           g.connect(master);
-          osc.start(t + idx * 0.11);
-          osc.stop(t + idx * 0.11 + 0.13);
+          osc.start(onset);
+          osc.stop(onset + 0.15);
         });
         break;
       }
 
       case 'analysis_complete': {
-        // Warm 3-note Pit Wall telemetry completion chord (C5 - G5 - D6)
-        const notes = [523.25, 783.99, 1174.66];
+        // Checkered-flag 3-note Pit Wall telemetry completion chord
+        const notes = [587.33, 880, 1318.51];
         notes.forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
-          osc.type = 'sine';
-          const onset = t + idx * 0.09;
+          osc.type = 'triangle';
+          const onset = t + idx * 0.085;
           osc.frequency.setValueAtTime(freq, onset);
           g.gain.setValueAtTime(0.001, onset);
-          g.gain.exponentialRampToValueAtTime(0.065, onset + 0.025);
-          g.gain.exponentialRampToValueAtTime(0.001, onset + 0.34);
+          g.gain.exponentialRampToValueAtTime(0.26, onset + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.001, onset + 0.36);
           osc.connect(g);
           g.connect(master);
           osc.start(onset);
-          osc.stop(onset + 0.36);
+          osc.stop(onset + 0.38);
         });
         break;
       }
 
       case 'steering_click': {
-        // Tactile F1 carbon steering-wheel rotary detent click
+        // Tactile F1 carbon steering-wheel rotary detent + cockpit micro-chirp
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'triangle';
-        osc.frequency.setValueAtTime(1450, t);
-        osc.frequency.exponentialRampToValueAtTime(420, t + 0.032);
+        osc.frequency.setValueAtTime(1680, t);
+        osc.frequency.exponentialRampToValueAtTime(480, t + 0.042);
         g.gain.setValueAtTime(0.001, t);
-        g.gain.exponentialRampToValueAtTime(0.09, t + 0.004);
-        g.gain.exponentialRampToValueAtTime(0.001, t + 0.038);
+        g.gain.exponentialRampToValueAtTime(0.24, t + 0.005);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
         osc.connect(g);
         g.connect(master);
         osc.start(t);
-        osc.stop(t + 0.042);
+        osc.stop(t + 0.055);
+
+        // Secondary metallic paddle snap
+        const snap = ctx.createOscillator();
+        const sg = ctx.createGain();
+        snap.type = 'sine';
+        snap.frequency.setValueAtTime(920, t + 0.012);
+        snap.frequency.exponentialRampToValueAtTime(1320, t + 0.048);
+        sg.gain.setValueAtTime(0.001, t + 0.012);
+        sg.gain.exponentialRampToValueAtTime(0.11, t + 0.02);
+        sg.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
+        snap.connect(sg);
+        sg.connect(master);
+        snap.start(t + 0.012);
+        snap.stop(t + 0.06);
         break;
       }
 
       case 'box_box_call': {
-        // Authentic F1 "BOX! BOX! BOX!" pit-wall radio triple-cadence + pit-limiter downshift hum
+        // Authentic F1 "BOX! BOX! BOX!" pit-wall radio triple-cadence + pit-limiter downshift roar
         const pulses = [0, 0.24, 0.48];
         pulses.forEach((offset) => {
-          // Two-tone intercom chirp per "BOX" call
-          const freqs = [932.33, 1244.51]; // Bb5 -> Eb6 crisp race radio beep
+          const freqs = [987.77, 1396.91]; // B5 -> F6 crisp race-radio alert beep
           freqs.forEach((f, i) => {
             const osc = ctx.createOscillator();
             const g = ctx.createGain();
@@ -368,59 +484,59 @@ export function triggerPitWallSound(
             const onset = t + offset + i * 0.055;
             osc.frequency.setValueAtTime(f, onset);
             g.gain.setValueAtTime(0.001, onset);
-            g.gain.exponentialRampToValueAtTime(0.085, onset + 0.012);
-            g.gain.exponentialRampToValueAtTime(0.001, onset + 0.065);
+            g.gain.exponentialRampToValueAtTime(0.32, onset + 0.012);
+            g.gain.exponentialRampToValueAtTime(0.001, onset + 0.075);
             osc.connect(g);
             g.connect(master);
             osc.start(onset);
-            osc.stop(onset + 0.072);
+            osc.stop(onset + 0.082);
           });
         });
 
-        // Subtle pit-lane speed limiter rev-down hum underneath
+        // Pit-lane speed limiter rev-down growl underneath
         const limiterFilter = ctx.createBiquadFilter();
         limiterFilter.type = 'lowpass';
-        limiterFilter.frequency.setValueAtTime(480, t);
-        limiterFilter.frequency.exponentialRampToValueAtTime(180, t + 0.85);
+        limiterFilter.frequency.setValueAtTime(1100, t);
+        limiterFilter.frequency.exponentialRampToValueAtTime(340, t + 0.9);
         limiterFilter.connect(master);
 
         const eng = ctx.createOscillator();
         const engGain = ctx.createGain();
         eng.type = 'sawtooth';
-        eng.frequency.setValueAtTime(195, t);
-        eng.frequency.exponentialRampToValueAtTime(92, t + 0.82);
+        eng.frequency.setValueAtTime(280, t);
+        eng.frequency.exponentialRampToValueAtTime(112, t + 0.88);
         engGain.gain.setValueAtTime(0.001, t);
-        engGain.gain.exponentialRampToValueAtTime(0.055, t + 0.12);
-        engGain.gain.exponentialRampToValueAtTime(0.001, t + 0.86);
+        engGain.gain.exponentialRampToValueAtTime(0.22, t + 0.1);
+        engGain.gain.exponentialRampToValueAtTime(0.001, t + 0.92);
         eng.connect(engGain);
         engGain.connect(limiterFilter);
         eng.start(t);
-        eng.stop(t + 0.88);
+        eng.stop(t + 0.94);
         break;
       }
 
       case 'wheel_gun': {
-        // High-RPM F1 pneumatic wheel-gun "BZZZT-CLACK!" (filtered noise + screaming turbine zip + torque lock)
-        const duration = 0.28;
+        // High-RPM F1 pneumatic wheel-gun "BZZZT-CLACK!" (filtered noise + screaming turbine + torque lock)
+        const duration = 0.3;
         const bufferSize = Math.floor(ctx.sampleRate * duration);
         const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
         const data = noiseBuffer.getChannelData(0);
         for (let i = 0; i < bufferSize; i += 1) {
-          data[i] = (Math.random() * 2 - 1) * 0.7;
+          data[i] = (Math.random() * 2 - 1) * 0.85;
         }
         const noise = ctx.createBufferSource();
         noise.buffer = noiseBuffer;
 
         const bp = ctx.createBiquadFilter();
         bp.type = 'bandpass';
-        bp.frequency.setValueAtTime(1100, t);
-        bp.frequency.exponentialRampToValueAtTime(2900, t + 0.14);
-        bp.frequency.exponentialRampToValueAtTime(1600, t + 0.26);
-        bp.Q.value = 3.2;
+        bp.frequency.setValueAtTime(1250, t);
+        bp.frequency.exponentialRampToValueAtTime(3200, t + 0.14);
+        bp.frequency.exponentialRampToValueAtTime(1750, t + 0.28);
+        bp.Q.value = 2.8;
 
         const noiseGain = ctx.createGain();
         noiseGain.gain.setValueAtTime(0.001, t);
-        noiseGain.gain.exponentialRampToValueAtTime(0.11, t + 0.025);
+        noiseGain.gain.exponentialRampToValueAtTime(0.36, t + 0.022);
         noiseGain.gain.exponentialRampToValueAtTime(0.001, t + duration);
         noise.connect(bp);
         bp.connect(noiseGain);
@@ -431,181 +547,215 @@ export function triggerPitWallSound(
         const zip = ctx.createOscillator();
         const zipGain = ctx.createGain();
         zip.type = 'sawtooth';
-        zip.frequency.setValueAtTime(620, t);
-        zip.frequency.exponentialRampToValueAtTime(1860, t + 0.13);
-        zip.frequency.exponentialRampToValueAtTime(980, t + 0.22);
+        zip.frequency.setValueAtTime(720, t);
+        zip.frequency.exponentialRampToValueAtTime(2150, t + 0.13);
+        zip.frequency.exponentialRampToValueAtTime(1120, t + 0.23);
         zipGain.gain.setValueAtTime(0.001, t);
-        zipGain.gain.exponentialRampToValueAtTime(0.055, t + 0.02);
-        zipGain.gain.exponentialRampToValueAtTime(0.001, t + 0.23);
+        zipGain.gain.exponentialRampToValueAtTime(0.22, t + 0.02);
+        zipGain.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
         zip.connect(zipGain);
         zipGain.connect(master);
         zip.start(t);
-        zip.stop(t + 0.24);
+        zip.stop(t + 0.26);
 
-        // Crisp metallic torque-lock clack at 0.22s
+        // Crisp metallic torque-lock clack
         const clack = ctx.createOscillator();
         const clackGain = ctx.createGain();
         clack.type = 'square';
-        clack.frequency.setValueAtTime(310, t + 0.21);
-        clack.frequency.exponentialRampToValueAtTime(120, t + 0.26);
+        clack.frequency.setValueAtTime(420, t + 0.21);
+        clack.frequency.exponentialRampToValueAtTime(150, t + 0.28);
         clackGain.gain.setValueAtTime(0.001, t + 0.21);
-        clackGain.gain.exponentialRampToValueAtTime(0.09, t + 0.218);
-        clackGain.gain.exponentialRampToValueAtTime(0.001, t + 0.27);
+        clackGain.gain.exponentialRampToValueAtTime(0.28, t + 0.218);
+        clackGain.gain.exponentialRampToValueAtTime(0.001, t + 0.29);
         clack.connect(clackGain);
         clackGain.connect(master);
         clack.start(t + 0.21);
-        clack.stop(t + 0.28);
+        clack.stop(t + 0.3);
         break;
       }
 
       case 'pit_release': {
-        // Jack-drop thud + Green-Light release chime + hybrid power-unit exit launch!
+        // Jack-drop thud + Green-Light release fanfare + full F1 pit-exit acceleration roar!
         const thud = ctx.createOscillator();
         const thudGain = ctx.createGain();
         thud.type = 'sine';
-        thud.frequency.setValueAtTime(115, t);
-        thud.frequency.exponentialRampToValueAtTime(42, t + 0.11);
-        thudGain.gain.setValueAtTime(0.14, t);
-        thudGain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+        thud.frequency.setValueAtTime(150, t);
+        thud.frequency.exponentialRampToValueAtTime(52, t + 0.12);
+        thudGain.gain.setValueAtTime(0.36, t);
+        thudGain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
         thud.connect(thudGain);
         thudGain.connect(master);
         thud.start(t);
-        thud.stop(t + 0.13);
+        thud.stop(t + 0.15);
 
         // Green light ascending fanfare pips
         const greenNotes = [659.25, 987.77, 1318.51]; // E5 -> B5 -> E6
         greenNotes.forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
-          osc.type = 'sine';
-          const onset = t + 0.1 + idx * 0.065;
+          osc.type = 'triangle';
+          const onset = t + 0.09 + idx * 0.065;
           osc.frequency.setValueAtTime(freq, onset);
           g.gain.setValueAtTime(0.001, onset);
-          g.gain.exponentialRampToValueAtTime(0.08, onset + 0.018);
-          g.gain.exponentialRampToValueAtTime(0.001, onset + 0.28);
+          g.gain.exponentialRampToValueAtTime(0.28, onset + 0.016);
+          g.gain.exponentialRampToValueAtTime(0.001, onset + 0.3);
           osc.connect(g);
           g.connect(master);
           osc.start(onset);
-          osc.stop(onset + 0.3);
+          osc.stop(onset + 0.32);
         });
 
-        // Pit-exit acceleration sweep
+        // Pit-exit F1 acceleration roar
+        const shaper = ctx.createWaveShaper();
+        shaper.curve = createExhaustDriveCurve(24);
         const revFilter = ctx.createBiquadFilter();
         revFilter.type = 'lowpass';
-        revFilter.frequency.setValueAtTime(220, t + 0.14);
-        revFilter.frequency.exponentialRampToValueAtTime(1100, t + 0.72);
+        revFilter.frequency.setValueAtTime(420, t + 0.14);
+        revFilter.frequency.exponentialRampToValueAtTime(2400, t + 0.85);
+        shaper.connect(revFilter);
         revFilter.connect(master);
 
-        const rev = ctx.createOscillator();
-        const revGain = ctx.createGain();
-        rev.type = 'sawtooth';
-        rev.frequency.setValueAtTime(88, t + 0.14);
-        rev.frequency.exponentialRampToValueAtTime(275, t + 0.72);
-        revGain.gain.setValueAtTime(0.001, t + 0.14);
-        revGain.gain.exponentialRampToValueAtTime(0.075, t + 0.26);
-        revGain.gain.exponentialRampToValueAtTime(0.001, t + 0.8);
-        rev.connect(revGain);
-        revGain.connect(revFilter);
-        rev.start(t + 0.14);
-        rev.stop(t + 0.82);
+        [1.0, 1.5].forEach((mult, idx) => {
+          const rev = ctx.createOscillator();
+          const revGain = ctx.createGain();
+          rev.type = 'sawtooth';
+          rev.frequency.setValueAtTime(110 * mult, t + 0.14);
+          rev.frequency.exponentialRampToValueAtTime(390 * mult, t + 0.85);
+          revGain.gain.setValueAtTime(0.001, t + 0.14);
+          revGain.gain.exponentialRampToValueAtTime(idx === 0 ? 0.3 : 0.2, t + 0.28);
+          revGain.gain.exponentialRampToValueAtTime(0.001, t + 0.96);
+          rev.connect(revGain);
+          revGain.connect(shaper);
+          rev.start(t + 0.14);
+          rev.stop(t + 0.98);
+        });
         break;
       }
     }
-  } catch {
-    // Ignore blocked Web Audio contexts gracefully
-  }
+  });
 }
 
 /**
- * Starts a mild, warm continuous background Formula 1 engine idle purr.
- * Safely idempotent and instantly mutable via stopAmbientRaceEngine().
+ * Starts a warm, laptop-audible mild background Formula 1 garage idle purr.
+ * Safely idempotent, awaits AudioContext unlock automatically, and instantly mutable.
  */
 export function startAmbientRaceEngine(volume: number): boolean {
   const clamped = Math.max(0, Math.min(1, volume));
+  ambientDesiredVolume = clamped;
   if (clamped <= 0.01) {
     stopAmbientRaceEngine();
     return false;
   }
 
-  const ctx = getAudioContext();
-  if (!ctx) return false;
-  if (ctx.state === 'suspended') {
-    void ctx.resume().catch(() => {});
-  }
+  return withRunningAudioContext((ctx, bus) => {
+    const latest = getStoredSoundPreferences();
+    if (!latest.enabled) return;
 
-  if (ambientEngine) {
-    updateAmbientRaceEngineVolume(clamped);
-    return ctx.state === 'running';
-  }
+    if (ambientEngine) {
+      updateAmbientRaceEngineVolume(clamped);
+      return;
+    }
 
-  try {
     const t = ctx.currentTime;
-    const masterGain = ctx.createGain();
-    // Mild, pleasant background engine bed (never overwhelms speech or focus)
-    masterGain.gain.setValueAtTime(0.0001, t);
-    masterGain.gain.linearRampToValueAtTime(clamped * 0.042, t + 0.7);
-    masterGain.connect(ctx.destination);
+    const targetGain = clamped * 0.095 * speechDuckFactor;
 
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.0001, t);
+    masterGain.gain.linearRampToValueAtTime(targetGain, t + 0.65);
+    masterGain.connect(bus);
+
+    // Warm lowpass with enough mid-range (440 Hz) to be clearly audible on laptop speakers
     const lowpass = ctx.createBiquadFilter();
     lowpass.type = 'lowpass';
-    lowpass.frequency.setValueAtTime(225, t);
-    lowpass.Q.value = 1.6;
+    lowpass.frequency.setValueAtTime(440, t);
+    lowpass.Q.value = 1.9;
     lowpass.connect(masterGain);
 
-    // Subtle idle engine lope modulation (gentle RPM breathing)
+    // Gentle F1 idle RPM lope modulation
     const lfo = ctx.createOscillator();
     const lfoGain = ctx.createGain();
     lfo.type = 'sine';
-    lfo.frequency.setValueAtTime(3.8, t);
-    lfoGain.gain.setValueAtTime(4.2, t);
+    lfo.frequency.setValueAtTime(4.2, t);
+    lfoGain.gain.setValueAtTime(5.5, t);
 
     const oscMain = ctx.createOscillator();
     oscMain.type = 'sawtooth';
-    oscMain.frequency.setValueAtTime(76, t);
+    oscMain.frequency.setValueAtTime(92, t);
     lfo.connect(lfoGain);
     lfoGain.connect(oscMain.frequency);
 
     const mainGain = ctx.createGain();
-    mainGain.gain.setValueAtTime(0.55, t);
+    mainGain.gain.setValueAtTime(0.5, t);
     oscMain.connect(mainGain);
     mainGain.connect(lowpass);
 
     const oscHarm = ctx.createOscillator();
-    oscHarm.type = 'triangle';
-    oscHarm.frequency.setValueAtTime(152, t);
-    oscHarm.detune.setValueAtTime(6, t);
+    oscHarm.type = 'sawtooth';
+    oscHarm.frequency.setValueAtTime(184, t);
+    oscHarm.detune.setValueAtTime(8, t);
     const harmGain = ctx.createGain();
     harmGain.gain.setValueAtTime(0.28, t);
     oscHarm.connect(harmGain);
     harmGain.connect(lowpass);
 
+    const oscMid = ctx.createOscillator();
+    oscMid.type = 'triangle';
+    oscMid.frequency.setValueAtTime(276, t);
+    oscMid.detune.setValueAtTime(-6, t);
+    const midGain = ctx.createGain();
+    midGain.gain.setValueAtTime(0.16, t);
+    oscMid.connect(midGain);
+    midGain.connect(lowpass);
+
     const oscSub = ctx.createOscillator();
     oscSub.type = 'sine';
-    oscSub.frequency.setValueAtTime(38, t);
+    oscSub.frequency.setValueAtTime(46, t);
     const subGain = ctx.createGain();
-    subGain.gain.setValueAtTime(0.45, t);
+    subGain.gain.setValueAtTime(0.4, t);
     oscSub.connect(subGain);
     subGain.connect(lowpass);
 
+    // Subtle looping exhaust-air texture
+    const noiseLen = Math.floor(ctx.sampleRate * 2);
+    const noiseBuf = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+    const nData = noiseBuf.getChannelData(0);
+    for (let i = 0; i < noiseLen; i += 1) {
+      nData[i] = (Math.random() * 2 - 1) * 0.35;
+    }
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = noiseBuf;
+    noiseSrc.loop = true;
+    const noiseBp = ctx.createBiquadFilter();
+    noiseBp.type = 'bandpass';
+    noiseBp.frequency.value = 320;
+    noiseBp.Q.value = 1.4;
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.value = 0.14;
+    noiseSrc.connect(noiseBp);
+    noiseBp.connect(noiseGain);
+    noiseGain.connect(masterGain);
+
     oscMain.start(t);
     oscHarm.start(t);
+    oscMid.start(t);
     oscSub.start(t);
     lfo.start(t);
+    noiseSrc.start(t);
 
-    ambientEngine = { oscMain, oscHarm, oscSub, lfo, masterGain };
-    return ctx.state === 'running';
-  } catch {
-    return false;
-  }
+    ambientEngine = { oscMain, oscHarm, oscMid, oscSub, lfo, noiseSrc, masterGain };
+  });
 }
 
 export function updateAmbientRaceEngineVolume(volume: number): void {
-  if (!ambientEngine || !sharedAudioCtx) return;
-  const clamped = Math.max(0, Math.min(1, volume));
+  ambientDesiredVolume = Math.max(0, Math.min(1, volume));
+  if (!ambientEngine || !sharedAudioCtx || sharedAudioCtx.state !== 'running') return;
   try {
     const t = sharedAudioCtx.currentTime;
     ambientEngine.masterGain.gain.cancelScheduledValues(t);
-    ambientEngine.masterGain.gain.linearRampToValueAtTime(clamped * 0.042, t + 0.15);
+    ambientEngine.masterGain.gain.linearRampToValueAtTime(
+      ambientDesiredVolume * 0.095 * speechDuckFactor,
+      t + 0.12
+    );
   } catch {
     // Ignore audio context state errors
   }
@@ -619,104 +769,134 @@ export function stopAmbientRaceEngine(): void {
     if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
       const t = sharedAudioCtx.currentTime;
       nodes.masterGain.gain.cancelScheduledValues(t);
-      nodes.masterGain.gain.linearRampToValueAtTime(0.0001, t + 0.12);
+      nodes.masterGain.gain.linearRampToValueAtTime(0.0001, t + 0.1);
     }
     window.setTimeout(() => {
       try {
         nodes.oscMain.stop();
         nodes.oscHarm.stop();
+        nodes.oscMid.stop();
         nodes.oscSub.stop();
         nodes.lfo.stop();
+        nodes.noiseSrc.stop();
         nodes.masterGain.disconnect();
       } catch {
         // Already stopped
       }
-    }, 150);
+    }, 130);
   } catch {
     // Ignore cleanup errors
   }
 }
 
 /**
- * Triggers the bold "DRH-BRH!" startup rev and brings in the mild background F1 hum.
- * Automatically unlocks on the very first pointer/keyboard interaction if the browser
- * initially suspended autoplay on a fresh tab.
+ * Triggers the bold "DRH-BRH!" startup rev on page load/reload and starts the mild background F1 hum.
+ * Resilient to React StrictMode double-mounts and browser autoplay policies:
+ * - Tries immediately on load/reload.
+ * - If the browser suspended AudioContext before a user gesture, unlocks & plays the full DRH-BRH! rev
+ *   on the very first pointerdown / click / keydown / touchstart anywhere on the page.
  */
 export function bootstrapRaceEngineAudio(options: {
   enabled: boolean;
   volume: number;
+  onUnlocked?: () => void;
 }): () => void {
   if (!options.enabled || options.volume <= 0.01 || typeof window === 'undefined') {
     stopAmbientRaceEngine();
     return () => {};
   }
 
-  let fired = false;
   let cleanupListeners = () => {};
+  let disposed = false;
 
   const fireStartupEngine = () => {
-    if (fired) return;
-    const ctx = getAudioContext();
-    if (!ctx) return;
-
-    const launch = () => {
-      if (fired) return;
-      fired = true;
-      cleanupListeners();
-      triggerPitWallSound('engine_drh_brh', {
-        enabled: true,
-        volume: options.volume,
-        forcePreview: true,
-      });
-      window.setTimeout(() => {
-        const latest = getStoredSoundPreferences();
-        if (latest.enabled) {
-          startAmbientRaceEngine(latest.volume);
-        }
-      }, 780);
-    };
-
-    if (ctx.state === 'running') {
-      launch();
-    } else {
-      void ctx
-        .resume()
-        .then(() => {
-          if (ctx.state === 'running') {
-            launch();
-          }
-        })
-        .catch(() => {});
-    }
-  };
-
-  // 1. Try immediately on page load/reload
-  fireStartupEngine();
-
-  // 2. Fallback unlock on very first user gesture if browser blocked pre-gesture audio
-  const onGesture = () => {
+    if (disposed) return;
     const latest = getStoredSoundPreferences();
     if (!latest.enabled) {
       cleanupListeners();
       return;
     }
+
+    const pair = getAudioContextAndBus();
+    if (!pair) return;
+    const { ctx } = pair;
+
+    const launch = () => {
+      if (disposed || ctx.state !== 'running') return;
+      cleanupListeners();
+      options.onUnlocked?.();
+
+      if (!startupRevPlayedForPage) {
+        startupRevPlayedForPage = true;
+        triggerPitWallSound('engine_drh_brh', {
+          enabled: true,
+          volume: latest.volume,
+          forcePreview: true,
+        });
+        window.setTimeout(() => {
+          const check = getStoredSoundPreferences();
+          if (check.enabled) {
+            startAmbientRaceEngine(check.volume);
+          }
+        }, 950);
+      } else {
+        startAmbientRaceEngine(latest.volume);
+      }
+    };
+
+    if (ctx.state === 'running') {
+      launch();
+    } else {
+      try {
+        void ctx
+          .resume()
+          .then(() => {
+            if (ctx.state === 'running') {
+              launch();
+            }
+          })
+          .catch(() => {});
+      } catch {
+        // Wait for first user gesture
+      }
+    }
+  };
+
+  // 1. Try immediately on page load / reload (succeeds immediately when browser MEI allows autoplay)
+  fireStartupEngine();
+
+  // 2. Unlock seamlessly on the very first user gesture anywhere on the page
+  const onGesture = () => {
     fireStartupEngine();
   };
 
-  const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart'];
-  events.forEach((ev) => window.addEventListener(ev, onGesture, { passive: true }));
+  const events: Array<keyof WindowEventMap> = [
+    'pointerdown',
+    'mousedown',
+    'click',
+    'keydown',
+    'touchstart',
+  ];
+  events.forEach((ev) => window.addEventListener(ev, onGesture, { passive: true, capture: true }));
   cleanupListeners = () => {
-    events.forEach((ev) => window.removeEventListener(ev, onGesture));
+    events.forEach((ev) => window.removeEventListener(ev, onGesture, { capture: true }));
   };
 
-  return cleanupListeners;
+  return () => {
+    disposed = true;
+    cleanupListeners();
+  };
 }
 
 /**
- * Optional radio voice callout ("Box! Box! Box!") using browser Web Speech API
- * when the user explicitly clicks the Pit-Stop trigger and sound is enabled.
+ * Radio voice callout ("Box! Box! Box!") using browser Web Speech API
+ * when the user clicks the Pit-Stop trigger and sound is enabled.
  */
-export function speakBoxBoxCallout(options?: { enabled?: boolean; volume?: number; text?: string }): void {
+export function speakBoxBoxCallout(options?: {
+  enabled?: boolean;
+  volume?: number;
+  text?: string;
+}): void {
   const stored = getStoredSoundPreferences();
   const enabled = options?.enabled ?? stored.enabled;
   const volume = Math.max(0, Math.min(1, options?.volume ?? stored.volume));
@@ -727,9 +907,12 @@ export function speakBoxBoxCallout(options?: { enabled?: boolean; volume?: numbe
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(options?.text || 'Box, box, box!');
     utter.lang = 'en-GB';
-    utter.rate = 1.18;
+    utter.rate = 1.16;
     utter.pitch = 0.95;
-    utter.volume = Math.min(1, volume * 0.9);
+    utter.volume = Math.min(1, Math.max(0.4, volume));
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
     window.speechSynthesis.speak(utter);
   } catch {
     // Ignore speech synthesis errors gracefully

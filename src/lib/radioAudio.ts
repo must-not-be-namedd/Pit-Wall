@@ -1,4 +1,4 @@
-import { triggerPitWallSound } from './soundEngine';
+import { setAmbientEngineSpeechDucking, triggerPitWallSound } from './soundEngine';
 
 /**
  * Reliable, Chromium/Windows-safe Race Engineer Speech Synthesis playback.
@@ -36,6 +36,7 @@ export function stopRadioDebrief(): void {
   const finishCb = activeOnEnd;
   activeOnEnd = null;
   currentUtterance = null;
+  setAmbientEngineSpeechDucking(false);
 
   if (isSpeechSupported()) {
     try {
@@ -120,6 +121,7 @@ export function speakRadioDebrief(params: {
 
   const token = ++activePlaybackToken;
   activeOnEnd = params.onEnd ?? null;
+  setAmbientEngineSpeechDucking(true);
   const chunks = splitIntoSpeechChunks(cleanText);
   let idx = 0;
 
@@ -129,6 +131,7 @@ export function speakRadioDebrief(params: {
       const doneCb = activeOnEnd;
       activeOnEnd = null;
       currentUtterance = null;
+      setAmbientEngineSpeechDucking(false);
       doneCb?.();
       return;
     }
@@ -155,6 +158,7 @@ export function speakRadioDebrief(params: {
       const doneCb = activeOnEnd;
       activeOnEnd = null;
       currentUtterance = null;
+      setAmbientEngineSpeechDucking(false);
       doneCb?.();
     };
 

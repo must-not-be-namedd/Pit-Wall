@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { SavedExamAttempt, UserProfile } from '../../shared/types';
 import { useSound } from '../context/SoundContext';
+import type { SoundCueType } from '../lib/soundEngine';
 import type { AppRoute } from './AppShell';
 import { AnimatedTelemetryValue } from './MotorsportMotifs';
 
@@ -55,8 +56,8 @@ export function SteeringWheelDashboard({
   const shouldReduceMotion = useReducedMotion();
   const [hoveredInfo, setHoveredInfo] = useState<string | null>(null);
 
-  const fire = (fn: () => void) => {
-    playCue('steering_click');
+  const fire = (fn: () => void, cue: SoundCueType = 'steering_click') => {
+    playCue(cue);
     fn();
   };
 
@@ -70,7 +71,7 @@ export function SteeringWheelDashboard({
       ringColor: '#F9C846',
       glowClass: 'border-[#F9C846]/70 shadow-[0_0_14px_rgba(249,200,70,0.2)]',
       icon: FilePlus2,
-      onTrigger: () => fire(() => onNavigate('exam_setup')),
+      onTrigger: () => fire(() => onNavigate('exam_setup'), 'engine_start'),
     },
     {
       id: 'history',
@@ -113,7 +114,7 @@ export function SteeringWheelDashboard({
           } else {
             onNavigate('engineers_radio');
           }
-        }),
+        }, 'radio_ptt'),
     },
     {
       id: 'pitstop',
@@ -133,7 +134,7 @@ export function SteeringWheelDashboard({
           } else {
             onNavigate('exam_setup');
           }
-        }),
+        }, 'box_box_call'),
     },
     {
       id: 'settings',
@@ -386,6 +387,7 @@ export function SteeringWheelDashboard({
 
             <motion.button
               type="button"
+              data-sfx="none"
               whileTap={shouldReduceMotion ? undefined : { scale: 0.95 }}
               onClick={() => setSoundEnabled(!soundEnabled, { playPreview: true })}
               onMouseEnter={() =>

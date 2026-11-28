@@ -10,7 +10,7 @@ const STREAMS = ['Science (PCM)', 'Science (PCB)', 'Commerce', 'Humanities / Art
 
 export function ProfileSetupScreen({ onSaved }: { onSaved: () => void }) {
   const { firebaseUser, profile, saveProfile } = useAuth();
-  const { setSoundEnabled: applyGlobalSound } = useSound();
+  const { setSoundEnabled: applyGlobalSound, playCue } = useSound();
 
   const [displayName, setDisplayName] = useState(
     profile?.displayName || firebaseUser?.displayName || firebaseUser?.email?.split('@')[0] || ''
@@ -23,8 +23,8 @@ export function ProfileSetupScreen({ onSaved }: { onSaved: () => void }) {
     profile?.preferredLanguage || 'en'
   );
   const [goal, setGoal] = useState(profile?.goal || '');
-  // Silent operation by default until student explicitly opts in
-  const [soundEnabled, setSoundEnabled] = useState(profile?.soundEnabled ?? false);
+  // Enabled by default so F1 engine rev, cockpit button SFX, and pit-stop audio play out of the box
+  const [soundEnabled, setSoundEnabled] = useState(profile?.soundEnabled ?? true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,7 +52,10 @@ export function ProfileSetupScreen({ onSaved }: { onSaved: () => void }) {
         onboardingCompleted: true,
         accountStatus: 'active',
       });
-      applyGlobalSound(soundEnabled, { playPreview: soundEnabled });
+      applyGlobalSound(soundEnabled, { playPreview: false });
+      if (soundEnabled) {
+        playCue('pit_release');
+      }
       onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save student profile.');
@@ -222,9 +225,9 @@ export function ProfileSetupScreen({ onSaved }: { onSaved: () => void }) {
               className="mt-0.5 rounded border-[#1E3254] bg-[#0E1A30] text-[#2D68BA]"
             />
             <div className="text-xs">
-              <div className="font-medium text-[#E6EBF5]">Enable optional Engineer’s Radio audio cue</div>
+              <div className="font-medium text-[#E6EBF5]">Enable F1 race engine &amp; cockpit sound effects</div>
               <div className="text-[#94A3B8] mt-0.5">
-                Only plays when you explicitly click Play Debrief (never autoplays).
+                Plays startup rev, button clicks, Pit-Stop wheel guns, and mild background engine hum (mute anytime in the top bar).
               </div>
             </div>
           </label>
