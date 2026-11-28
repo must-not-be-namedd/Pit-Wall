@@ -7,3 +7,10 @@ coverage/
 .env*
 !.env.example
 .pitwall-local-data/
+*.pem
+*.key
+*service-account*.json
+*serviceAccount*.json
+tmp/
+.tmp/
+uploads/

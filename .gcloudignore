@@ -1,0 +1,13 @@
+.git/
+.gitignore
+.env*
+!.env.example
+.pitwall-local-data/
+.aistudio/
+node_modules/
+coverage/
+*.log
+*.test.ts
+tmp/
+.tmp/
+uploads/
